@@ -385,18 +385,36 @@ class CsvDictionaryPicker {
         if (!this.target) return;
         const coords = getFixedCaretCoordinates(this.target, this.target.selectionStart || 0);
 
-        let left = coords.left;
-        let top = coords.bottom + 6;
+        const vv = window.visualViewport;
+        const vvTop = vv ? vv.offsetTop : 0;
+        const vvLeft = vv ? vv.offsetLeft : 0;
+        const vvHeight = vv ? vv.height : window.innerHeight;
+        const vvWidth = vv ? vv.width : window.innerWidth;
+
+        let left = coords.left + vvLeft;
+        let top = coords.bottom + 6 + vvTop;
 
         this.domContainer.style.display = "block";
         const rect = this.domContainer.getBoundingClientRect();
 
-        // Boundary clamping
-        if (top + rect.height > window.innerHeight - 10) {
-            top = Math.max(10, window.innerHeight - rect.height - 10);
+        const visibleBottom = vvTop + vvHeight;
+        const visibleRight = vvLeft + vvWidth;
+
+        // Viewport boundary clamping & flip upward if bottom space is constrained
+        if (top + rect.height > visibleBottom - 10) {
+            const spaceAbove = coords.top;
+            const spaceBelow = visibleBottom - (coords.bottom + 6 + vvTop);
+            if (spaceAbove > rect.height + 10 || spaceAbove > spaceBelow) {
+                top = Math.max(vvTop + 10, coords.top - rect.height - 6 + vvTop);
+            } else {
+                top = Math.max(vvTop + 10, visibleBottom - rect.height - 10);
+            }
         }
-        if (left + rect.width > window.innerWidth - 10) {
-            left = Math.max(10, window.innerWidth - rect.width - 10);
+        if (left + rect.width > visibleRight - 10) {
+            left = Math.max(vvLeft + 10, visibleRight - rect.width - 10);
+        }
+        if (left < vvLeft + 10) {
+            left = vvLeft + 10;
         }
 
         this.domContainer.style.left = `${left}px`;
@@ -591,6 +609,15 @@ export function setupDictionariesControllerComponent() {
             }, 120);
         }
     });
+
+    if (window.visualViewport) {
+        window.visualViewport.addEventListener("resize", () => {
+            if (csvDictionaryPicker.isVisible && csvDictionaryPicker.target) csvDictionaryPicker.updatePosition();
+        });
+        window.visualViewport.addEventListener("scroll", () => {
+            if (csvDictionaryPicker.isVisible && csvDictionaryPicker.target) csvDictionaryPicker.updatePosition();
+        });
+    }
 
     window.addEventListener("resize", () => {
         if (csvDictionaryPicker.isVisible) csvDictionaryPicker.updatePosition();

@@ -1,4 +1,4 @@
-import { getLoraManagerIconImg, getExternalLinkMeta, modelInfoCache, modelThumbStatusCache, PLACEHOLDER_IMG_URL, ERROR_404_IMG_URL } from "./lora-manager-provider.js";
+import { getLoraManagerIconImg, getExternalLinkMeta, getCivitaiHost, modelInfoCache, modelThumbStatusCache, PLACEHOLDER_IMG_URL, ERROR_404_IMG_URL } from "./lora-manager-provider.js";
 import { isComfyThemeLight } from "./settings.js";
 
 class LoraInfoModalManager {
@@ -10,6 +10,14 @@ class LoraInfoModalManager {
         this.currentData = null;
         this.activeImgIdx = 0;
         this.boundKeyHandler = (e) => this.handleKeyDown(e);
+        this.boundThumbsMouseUp = null;
+    }
+
+    unbindThumbsMouseUp() {
+        if (this.boundThumbsMouseUp) {
+            window.removeEventListener("mouseup", this.boundThumbsMouseUp);
+            this.boundThumbsMouseUp = null;
+        }
     }
 
     ensureContainer() {
@@ -154,6 +162,8 @@ class LoraInfoModalManager {
             images: [{ url: previewUrl, isLocal: true, meta: null }]
         };
 
+        const targetData = this.currentData;
+
         this.renderContent();
         this.container.classList.add("active");
         this.container.style.display = "flex";
@@ -167,7 +177,7 @@ class LoraInfoModalManager {
                         const data = await res.json().catch(() => null);
                         if (data?.has_thumbnail && data.url) {
                             modelThumbStatusCache.set(cacheKey, data.url);
-                            if (this.currentData && (this.currentData.loraPath === loraPath || this.currentData.cleanName === cleanName)) {
+                            if (this.currentData === targetData) {
                                 this.currentData.previewUrl = data.url;
                                 if (this.currentData.images && this.currentData.images[0]) {
                                     this.currentData.images[0].url = data.url;
@@ -189,11 +199,11 @@ class LoraInfoModalManager {
         }
 
         if (fullPath) {
-            this.enrichMetadataAsync(fullPath, loraPath);
+            this.enrichMetadataAsync(fullPath, loraPath, targetData);
         }
     }
 
-    async enrichMetadataAsync(fullPath, loraPath) {
+    async enrichMetadataAsync(fullPath, loraPath, targetData = this.currentData) {
         try {
             const metaUrl = `/api/lm/loras/metadata?file_path=${encodeURIComponent(fullPath)}`;
             const resp = await fetch(metaUrl, { cache: "no-store" });
@@ -201,6 +211,7 @@ class LoraInfoModalManager {
 
             const data = await resp.json();
             if (!data || !data.success || !data.metadata) return;
+            if (!this.isOpen || this.currentData !== targetData) return;
 
             const meta = data.metadata;
             let updated = false;
@@ -218,7 +229,8 @@ class LoraInfoModalManager {
                 updated = true;
             }
             if (!this.currentData.civitaiUrl && meta.modelId) {
-                this.currentData.civitaiUrl = meta.id ? `https://civitai.com/models/${meta.modelId}?modelVersionId=${meta.id}` : `https://civitai.com/models/${meta.modelId}`;
+                const host = getCivitaiHost();
+                this.currentData.civitaiUrl = meta.id ? `https://${host}/models/${meta.modelId}?modelVersionId=${meta.id}` : `https://${host}/models/${meta.modelId}`;
                 updated = true;
             }
 
@@ -228,7 +240,7 @@ class LoraInfoModalManager {
                 updated = true;
             }
 
-            if (updated && this.isOpen) {
+            if (updated && this.isOpen && this.currentData === targetData) {
                 this.updateBadgesUI();
                 this.updateGalleryUI();
             }
@@ -613,6 +625,8 @@ class LoraInfoModalManager {
     }
 
     bindGalleryEvents() {
+        this.unbindThumbsMouseUp();
+
         const prevBtn = this.dialog?.querySelector(".acGalleryPrev");
         if (prevBtn) {
             prevBtn.addEventListener("click", (e) => {
@@ -672,8 +686,9 @@ class LoraInfoModalManager {
                 }
             };
 
+            this.boundThumbsMouseUp = handleMouseUpOrLeave;
             thumbsStrip.addEventListener("mouseleave", handleMouseUpOrLeave);
-            window.addEventListener("mouseup", handleMouseUpOrLeave);
+            window.addEventListener("mouseup", this.boundThumbsMouseUp);
 
             thumbsStrip.addEventListener("mousemove", (e) => {
                 if (!isDown) return;
@@ -1021,6 +1036,7 @@ class LoraInfoModalManager {
         this.isOpen = false;
         this.isMetaOverlayOpen = false;
         document.removeEventListener("keydown", this.boundKeyHandler);
+        this.unbindThumbsMouseUp();
         if (this.container) {
             this.container.classList.remove("active");
             this.container.style.display = "none";

@@ -501,23 +501,17 @@ function attachListenersToTextarea(element) {
 }
 
 function initializeDOMObserver() {
-    const SELECTORS = [
-        "textarea.comfy-multiline-input",
-        "textarea.p-inputtextarea",
-        "textarea.node-textarea",
-        ".litegraph textarea",
-        "textarea"
-    ];
-
     function scanElement(root) {
         if (!root) return;
-        SELECTORS.forEach(selector => {
-            if (root.matches && root.matches(selector)) {
-                attachListenersToTextarea(root);
+        if (root.tagName === "TEXTAREA") {
+            attachListenersToTextarea(root);
+        }
+        if (typeof root.getElementsByTagName === "function") {
+            const found = root.getElementsByTagName("textarea");
+            for (let i = 0; i < found.length; i++) {
+                attachListenersToTextarea(found[i]);
             }
-            const found = root.querySelectorAll(selector);
-            found.forEach(attachListenersToTextarea);
-        });
+        }
     }
 
     scanElement(document.body);

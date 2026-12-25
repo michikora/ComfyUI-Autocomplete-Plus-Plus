@@ -131,6 +131,9 @@ async def get_tags_list(_request):
         return web.json_response({"success": False, "error": str(e)}, status=500)
 
 
+_tag_line_count_cache: dict[str, tuple[int, int, int]] = {}
+
+
 @server.PromptServer.instance.routes.get("/autocomplete-plus-plus/tags/file/{filename}")
 @server.PromptServer.instance.routes.get("/autocomplete-plus/tags/file/{filename}")
 async def get_tag_file(request):
@@ -145,8 +148,14 @@ async def get_tag_file(request):
         return web.json_response({"error": f"File '{filename}' not found"}, status=404)
 
     try:
-        with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-            count = sum(1 for line in f if line.strip() and not line.startswith("#"))
+        st = os.stat(file_path)
+        cached = _tag_line_count_cache.get(file_path)
+        if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            count = cached[2]
+        else:
+            with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                count = sum(1 for line in f if line.strip() and not line.startswith("#"))
+            _tag_line_count_cache[file_path] = (st.st_mtime_ns, st.st_size, count)
         logger.info(f"Loaded {count} tags from {filename}")
     except Exception:
         logger.info(f"Loaded {filename}")
@@ -352,47 +361,91 @@ def strip_model_extension(name: str) -> str:
     return clean
 
 
-def find_image_in_directory(dir_path: str, base_names: list[str]) -> str | None:
-    """
-    Checks for candidate preview media (video, gif, or image) in a directory using
-    direct checks and case-insensitive scanning with dynamic-first priority.
-    """
-    if not os.path.isdir(dir_path):
-        return None
+_dir_entries_cache: dict[str, tuple[int, dict[str, str]]] = {}
+_model_filename_index_cache: dict[str, tuple[list[str], dict[str, list[str]], dict[str, list[str]]]] = {}
 
-    # 1. Direct fast-path check
-    for base in base_names:
-        for ext in PREVIEW_EXTS:
-            cand = os.path.join(dir_path, base + ext)
-            if os.path.isfile(cand) and os.path.getsize(cand) > 0:
-                return cand
 
-    # 2. Case-insensitive directory scan
+def _get_dir_lower_file_map(dir_path: str) -> dict[str, str] | None:
     try:
-        entries = os.listdir(dir_path)
+        dir_mtime_ns = os.stat(dir_path).st_mtime_ns
     except Exception:
         return None
 
-    lower_map = {f.lower(): f for f in entries if os.path.isfile(os.path.join(dir_path, f))}
+    cached = _dir_entries_cache.get(dir_path)
+    if cached is not None and cached[0] == dir_mtime_ns:
+        return cached[1]
 
-    # Try matching specific base names with prioritized extensions
+    lower_map: dict[str, str] = {}
+    try:
+        with os.scandir(dir_path) as it:
+            for entry in it:
+                try:
+                    if entry.is_file():
+                        lower_map[entry.name.lower()] = entry.name
+                except Exception:
+                    continue
+    except Exception:
+        return None
+
+    _dir_entries_cache[dir_path] = (dir_mtime_ns, lower_map)
+    return lower_map
+
+
+def _get_model_filename_index(folder_type: str) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    try:
+        known_files = folder_paths.get_filename_list(folder_type)
+    except Exception:
+        known_files = []
+
+    cached = _model_filename_index_cache.get(folder_type)
+    if cached is not None and cached[0] == known_files:
+        return cached[1], cached[2]
+
+    by_rel: dict[str, list[str]] = {}
+    by_base: dict[str, list[str]] = {}
+    for rel_f in known_files:
+        rel_clean_lower = strip_model_extension(rel_f.replace("\\", "/")).lower()
+        base_clean_lower = os.path.basename(rel_clean_lower)
+        by_rel.setdefault(rel_clean_lower, []).append(rel_f)
+        by_base.setdefault(base_clean_lower, []).append(rel_f)
+
+    _model_filename_index_cache[folder_type] = (list(known_files), by_rel, by_base)
+    return by_rel, by_base
+
+
+def find_image_in_directory(dir_path: str, base_names: list[str]) -> str | None:
+    """
+    Checks for candidate preview media (video, gif, or image) in a directory using
+    mtime-cached directory scanning with dynamic-first priority.
+    """
+    lower_map = _get_dir_lower_file_map(dir_path)
+    if not lower_map:
+        return None
+
+    # Match specific base names with prioritized extensions
     for base in base_names:
         base_l = base.lower()
         for ext in PREVIEW_EXTS:
-            target_l = (base_l + ext).lower()
-            if target_l in lower_map:
-                full_p = os.path.join(dir_path, lower_map[target_l])
-                if os.path.getsize(full_p) > 0:
-                    return full_p
+            actual_name = lower_map.get(base_l + ext)
+            if actual_name:
+                full_p = os.path.join(dir_path, actual_name)
+                try:
+                    if os.path.getsize(full_p) > 0:
+                        return full_p
+                except Exception:
+                    continue
 
-    # Try generic cover names if the directory itself is a dedicated model folder
+    # Match generic cover names if the directory itself is a dedicated model folder
     for gen in GENERIC_COVER_NAMES:
-        for ext in [".mp4", ".webm", ".gif", ".png", ".jpg", ".jpeg", ".webp"]:
-            target_l = (gen + ext).lower()
-            if target_l in lower_map:
-                full_p = os.path.join(dir_path, lower_map[target_l])
-                if os.path.getsize(full_p) > 0:
-                    return full_p
+        for ext in (".mp4", ".webm", ".gif", ".png", ".jpg", ".jpeg", ".webp"):
+            actual_name = lower_map.get(gen + ext)
+            if actual_name:
+                full_p = os.path.join(dir_path, actual_name)
+                try:
+                    if os.path.getsize(full_p) > 0:
+                        return full_p
+                except Exception:
+                    continue
 
     return None
 
@@ -436,39 +489,41 @@ def find_model_thumbnail(folder_type: str, model_name: str) -> str | None:
     except Exception:
         pass
 
-    # 2. Match against known ComfyUI model files list
-    try:
-        known_files = folder_paths.get_filename_list(folder_type)
-    except Exception:
-        known_files = []
+    # 2. O(1) lookup against indexed ComfyUI model files list
+    by_rel, by_base = _get_model_filename_index(folder_type)
+    candidates: list[str] = []
+    seen_rel: set[str] = set()
+    for rel_f in by_rel.get(clean_name_lower, ()):
+        if rel_f not in seen_rel:
+            seen_rel.add(rel_f)
+            candidates.append(rel_f)
+    for rel_f in by_base.get(base_filename_lower, ()):
+        if rel_f not in seen_rel:
+            seen_rel.add(rel_f)
+            candidates.append(rel_f)
 
-    for rel_f in known_files:
-        rel_clean = strip_model_extension(rel_f.replace("\\", "/"))
-        rel_clean_lower = rel_clean.lower()
-        base_clean_lower = os.path.basename(rel_clean_lower)
+    for rel_f in candidates:
+        full_model_p = folder_paths.get_full_path(folder_type, rel_f)
+        if full_model_p and os.path.exists(full_model_p):
+            model_dir = os.path.dirname(full_model_p)
+            model_base = strip_model_extension(os.path.basename(full_model_p))
+            parent_dir_name = os.path.basename(model_dir)
 
-        if rel_clean_lower == clean_name_lower or base_clean_lower == base_filename_lower:
-            full_model_p = folder_paths.get_full_path(folder_type, rel_f)
-            if full_model_p and os.path.exists(full_model_p):
-                model_dir = os.path.dirname(full_model_p)
-                model_base = strip_model_extension(os.path.basename(full_model_p))
-                parent_dir_name = os.path.basename(model_dir)
+            search_bases = [
+                model_base,
+                model_base + ".safetensors",
+                model_base + ".ckpt",
+                model_base + ".pt",
+                base_filename,
+                parent_dir_name
+            ]
+            seen_b = set()
+            unique_search_bases = [b for b in search_bases if b and not (b.lower() in seen_b or seen_b.add(b.lower()))]
 
-                search_bases = [
-                    model_base,
-                    model_base + ".safetensors",
-                    model_base + ".ckpt",
-                    model_base + ".pt",
-                    base_filename,
-                    parent_dir_name
-                ]
-                seen_b = set()
-                unique_search_bases = [b for b in search_bases if b and not (b.lower() in seen_b or seen_b.add(b.lower()))]
-
-                found = find_image_in_directory(model_dir, unique_search_bases)
-                if found:
-                    _thumbnail_cache[cache_key] = found
-                    return found
+            found = find_image_in_directory(model_dir, unique_search_bases)
+            if found:
+                _thumbnail_cache[cache_key] = found
+                return found
 
     _thumbnail_cache[cache_key] = None
     return None

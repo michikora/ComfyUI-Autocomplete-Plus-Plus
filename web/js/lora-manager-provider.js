@@ -73,6 +73,7 @@ let isUnavailableLogged = false;
 let cachedCivitaiHost = "civitai.com";
 let cachedLMSyntaxFormat = null;
 let lastLMSettingsFetchTime = 0;
+let inFlightLMSettingsPromise = null;
 const LM_SETTINGS_REFRESH_INTERVAL_MS = 5000;
 
 export function getLastLMSettingsFetchTime() {
@@ -87,35 +88,50 @@ export async function fetchLMSettings(timeoutMs = 1500) {
         };
     }
 
+    if (inFlightLMSettingsPromise) {
+        return inFlightLMSettingsPromise;
+    }
+
+    const requestPromise = (async () => {
+        try {
+            const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+            const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+            const res = await fetch("/api/lm/settings", {
+                cache: "no-store",
+                signal: controller ? controller.signal : undefined
+            }).catch(() => null);
+
+            if (timeoutId) clearTimeout(timeoutId);
+
+            if (res && res.ok) {
+                const data = await res.json().catch(() => null);
+                const host = data?.settings?.civitai_host || data?.civitai_host;
+                if (host && typeof host === "string") {
+                    cachedCivitaiHost = host.trim();
+                }
+                const rawFormat = String(data?.settings?.lora_syntax_format || data?.lora_syntax_format || "").toLowerCase().trim();
+                if (rawFormat === "full" || rawFormat === "legacy") {
+                    cachedLMSyntaxFormat = rawFormat;
+                }
+                lastLMSettingsFetchTime = Date.now();
+            }
+        } catch (_) {}
+
+        return {
+            civitaiHost: cachedCivitaiHost,
+            syntaxFormat: cachedLMSyntaxFormat || "legacy"
+        };
+    })();
+
+    inFlightLMSettingsPromise = requestPromise;
     try {
-        const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-        const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-
-        const res = await fetch("/api/lm/settings", {
-            cache: "no-store",
-            signal: controller ? controller.signal : undefined
-        }).catch(() => null);
-
-        if (timeoutId) clearTimeout(timeoutId);
-
-        if (res && res.ok) {
-            const data = await res.json().catch(() => null);
-            const host = data?.settings?.civitai_host || data?.civitai_host;
-            if (host && typeof host === "string") {
-                cachedCivitaiHost = host.trim();
-            }
-            const rawFormat = String(data?.settings?.lora_syntax_format || data?.lora_syntax_format || "").toLowerCase().trim();
-            if (rawFormat === "full" || rawFormat === "legacy") {
-                cachedLMSyntaxFormat = rawFormat;
-            }
-            lastLMSettingsFetchTime = Date.now();
+        return await requestPromise;
+    } finally {
+        if (inFlightLMSettingsPromise === requestPromise) {
+            inFlightLMSettingsPromise = null;
         }
-    } catch (_) {}
-
-    return {
-        civitaiHost: cachedCivitaiHost,
-        syntaxFormat: cachedLMSyntaxFormat || "legacy"
-    };
+    }
 }
 
 export function getCachedLMSyntaxFormat() {
@@ -530,110 +546,179 @@ export function extractCivitaiUrlFromPayload(obj, depth = 0) {
     return "";
 }
 
+const MODEL_INFO_TIMEOUT_MS = 8000;
+const MODEL_INFO_FAILURE_COOLDOWN_MS = 5000;
+const TRIGGER_FETCH_CONCURRENCY = 4;
+const inFlightModelInfoRequests = new Map();
+const failedModelInfoCooldown = new Map();
+
+function createEmptyModelInfo() {
+    return {
+        triggerWords: [],
+        compoundBlocks: [],
+        civitaiUrl: "",
+        previewUrl: "",
+        fullPath: "",
+        modelName: "",
+        fileName: "",
+        baseModel: "",
+        fileSize: 0,
+        folder: "",
+        notes: "",
+        usageTips: "",
+        sha256: "",
+        civitaiInfo: null,
+        rawModel: null
+    };
+}
+
 export async function fetchLoraModelInfo(loraPath, loraList = [], forceRefresh = false) {
-    if (!loraPath || !isLoraManagerAvailable()) return { triggerWords: [], compoundBlocks: [], civitaiUrl: "", previewUrl: "" };
+    if (!loraPath || !isLoraManagerAvailable()) return createEmptyModelInfo();
 
-    if (!forceRefresh) {
-        const cached = modelInfoCache.get(loraPath);
-        if (cached) return cached;
-    }
-
-    // Check if model exists locally in loraList (if loraList is loaded)
     const resolved = resolveExactLoraPath(loraPath, loraList);
     if (Array.isArray(loraList) && loraList.length > 0 && !resolved) {
-        const emptyResult = { triggerWords: [], compoundBlocks: [], civitaiUrl: "", previewUrl: "" };
-        modelInfoCache.set(loraPath, emptyResult);
-        return emptyResult;
+        return createEmptyModelInfo();
     }
 
-    // Extract clean model basename without extension for search query
     const targetName = resolved || loraPath;
-    const cleanBasename = targetName.split("/").pop().replace(/\.(safetensors|ckpt|pt|bin)$/i, "").trim();
+    const dedupKey = String(targetName).replace(/\\/g, "/").toLowerCase();
+    const existingCached = modelInfoCache.get(loraPath) || (resolved ? modelInfoCache.get(resolved) : null);
 
+    if (!forceRefresh && existingCached) {
+        if (!modelInfoCache.has(loraPath)) {
+            modelInfoCache.set(loraPath, existingCached);
+        }
+        return existingCached;
+    }
+
+    // Reuse in-flight request for the same model to prevent concurrent keystroke stampedes
+    if (inFlightModelInfoRequests.has(dedupKey)) {
+        return inFlightModelInfoRequests.get(dedupKey);
+    }
+
+    if (!forceRefresh) {
+        const cooldownUntil = failedModelInfoCooldown.get(dedupKey) || 0;
+        if (Date.now() < cooldownUntil) {
+            return existingCached || createEmptyModelInfo();
+        }
+    }
+
+    const cleanBasename = targetName.replace(/\\/g, "/").split("/").pop().replace(/\.(safetensors|ckpt|pt|bin)$/i, "").trim();
     if (!cleanBasename) {
-        const emptyResult = { triggerWords: [], compoundBlocks: [], civitaiUrl: "", previewUrl: "" };
-        modelInfoCache.set(loraPath, emptyResult);
-        return emptyResult;
+        return createEmptyModelInfo();
     }
 
     const encodedSearch = encodeURIComponent(cleanBasename);
     const searchUrl = `/api/lm/loras/list?search=${encodedSearch}`;
 
-    try {
-        const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-        const timeoutId = controller ? setTimeout(() => controller.abort(), 1500) : null;
+    const requestPromise = (async () => {
+        try {
+            const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+            const timeoutId = controller ? setTimeout(() => controller.abort(), MODEL_INFO_TIMEOUT_MS) : null;
 
-        const res = await fetch(searchUrl, {
-            cache: "no-store",
-            signal: controller ? controller.signal : undefined
-        }).catch(() => null);
+            const res = await fetch(searchUrl, {
+                cache: "no-store",
+                signal: controller ? controller.signal : undefined
+            }).catch(() => null);
 
-        if (timeoutId) clearTimeout(timeoutId);
+            if (timeoutId) clearTimeout(timeoutId);
 
-        if (res && res.ok) {
-            const payload = await res.json().catch(() => null);
-            if (payload) {
-                let targetModel = null;
-                const models = Array.isArray(payload) ? payload : (payload.items || payload.loras || payload.models || payload.data || [payload]);
+            if (res && res.ok) {
+                const payload = await res.json().catch(() => null);
+                if (payload) {
+                    let targetModel = null;
+                    const hasListField = !Array.isArray(payload) && (
+                        Array.isArray(payload.items) ||
+                        Array.isArray(payload.loras) ||
+                        Array.isArray(payload.models) ||
+                        Array.isArray(payload.data)
+                    );
+                    const models = Array.isArray(payload)
+                        ? payload
+                        : (payload.items || payload.loras || payload.models || payload.data || []);
 
-                if (Array.isArray(models) && models.length > 0) {
-                    const cleanLower = cleanBasename.toLowerCase();
-                    // Match best candidate from returned search results
-                    targetModel = models.find(m => {
-                        const mFileName = String(m.file_name || "").toLowerCase();
-                        const mName = String(m.name || m.file_path || m.model_name || "").toLowerCase();
-                        const mBase = mName.split("/").pop().replace(/\.(safetensors|ckpt|pt|bin)$/i, "");
-                        return mFileName === cleanLower || mBase === cleanLower;
-                    }) || models[0];
-                } else if (payload && typeof payload === "object") {
-                    targetModel = payload;
-                }
+                    if (Array.isArray(models) && models.length > 0) {
+                        const cleanLower = cleanBasename.toLowerCase();
+                        const expectedFolder = extractSubfolderPath(targetName).toLowerCase();
+                        targetModel = models.find(m => {
+                            const mFileName = String(m.file_name || "").toLowerCase();
+                            const mName = String(m.name || m.file_path || m.model_name || "").replace(/\\/g, "/").toLowerCase();
+                            const mBase = mName.split("/").pop().replace(/\.(safetensors|ckpt|pt|bin)$/i, "");
+                            const mFolder = String(m.folder || "").replace(/\\/g, "/").toLowerCase();
+                            const nameMatch = mFileName === cleanLower || mBase === cleanLower;
+                            return expectedFolder ? (nameMatch && mFolder === expectedFolder) : nameMatch;
+                        }) || models.find(m => {
+                            const mFileName = String(m.file_name || "").toLowerCase();
+                            const mName = String(m.name || m.file_path || m.model_name || "").replace(/\\/g, "/").toLowerCase();
+                            const mBase = mName.split("/").pop().replace(/\.(safetensors|ckpt|pt|bin)$/i, "");
+                            return mFileName === cleanLower || mBase === cleanLower;
+                        }) || models[0];
+                    } else if (!hasListField && typeof payload === "object") {
+                        targetModel = payload;
+                    }
 
-                if (targetModel) {
-                    const { triggerWords, compoundBlocks } = extractTrainedBlocksAndWords(targetModel);
-                    const civitaiUrl = extractCivitaiUrlFromPayload(targetModel);
-                    const previewUrl = targetModel.preview_url || targetModel.previewUrl || "";
-                    const fullPath = targetModel.file_path || targetModel.filePath || "";
-                    const modelName = targetModel.model_name || targetModel.modelName || "";
-                    const fileName = targetModel.file_name || targetModel.fileName || cleanBasename;
-                    const baseModel = targetModel.base_model || targetModel.baseModel || "";
-                    const fileSize = targetModel.file_size || targetModel.fileSize || 0;
-                    const folder = targetModel.folder || "";
-                    const notes = targetModel.notes || "";
-                    const usageTips = targetModel.usage_tips || targetModel.usageTips || "";
-                    const sha256 = (targetModel.sha256 || targetModel.hash || "").toLowerCase();
+                    failedModelInfoCooldown.delete(dedupKey);
 
-                    const result = {
-                        triggerWords,
-                        compoundBlocks,
-                        civitaiUrl,
-                        previewUrl,
-                        fullPath,
-                        modelName,
-                        fileName,
-                        baseModel,
-                        fileSize,
-                        folder,
-                        notes,
-                        usageTips,
-                        sha256,
-                        civitaiInfo: targetModel.civitai || null,
-                        rawModel: targetModel
-                    };
-                    modelInfoCache.set(loraPath, result);
-                    if (resolved && resolved !== loraPath) modelInfoCache.set(resolved, result);
-                    return result;
+                    if (targetModel) {
+                        const { triggerWords, compoundBlocks } = extractTrainedBlocksAndWords(targetModel);
+                        const civitaiUrl = extractCivitaiUrlFromPayload(targetModel);
+                        const previewUrl = targetModel.preview_url || targetModel.previewUrl || "";
+                        const fullPath = targetModel.file_path || targetModel.filePath || "";
+                        const modelName = targetModel.model_name || targetModel.modelName || "";
+                        const fileName = targetModel.file_name || targetModel.fileName || cleanBasename;
+                        const baseModel = targetModel.base_model || targetModel.baseModel || "";
+                        const fileSize = targetModel.file_size || targetModel.fileSize || 0;
+                        const folder = targetModel.folder || "";
+                        const notes = targetModel.notes || "";
+                        const usageTips = targetModel.usage_tips || targetModel.usageTips || "";
+                        const sha256 = (targetModel.sha256 || targetModel.hash || "").toLowerCase();
+
+                        const result = {
+                            triggerWords,
+                            compoundBlocks,
+                            civitaiUrl,
+                            previewUrl,
+                            fullPath,
+                            modelName,
+                            fileName,
+                            baseModel,
+                            fileSize,
+                            folder,
+                            notes,
+                            usageTips,
+                            sha256,
+                            civitaiInfo: targetModel.civitai || null,
+                            rawModel: targetModel
+                        };
+                        modelInfoCache.set(loraPath, result);
+                        if (resolved && resolved !== loraPath) modelInfoCache.set(resolved, result);
+                        return result;
+                    }
+
+                    // Server responded normally with no matching model
+                    const emptyResult = createEmptyModelInfo();
+                    modelInfoCache.set(loraPath, emptyResult);
+                    if (resolved && resolved !== loraPath) modelInfoCache.set(resolved, emptyResult);
+                    return emptyResult;
                 }
             }
+        } catch (e) {
+            // Fall through to transient failure handling
         }
-    } catch (e) {
-        // Fallback silently on network errors
-    }
 
-    const emptyResult = { triggerWords: [], compoundBlocks: [], civitaiUrl: "", previewUrl: "", fullPath: "", modelName: "", fileName: "", baseModel: "", fileSize: 0, folder: "", notes: "", usageTips: "" };
-    modelInfoCache.set(loraPath, emptyResult);
-    if (resolved && resolved !== loraPath) modelInfoCache.set(resolved, emptyResult);
-    return emptyResult;
+        // Do not poison modelInfoCache on timeout or network failure
+        failedModelInfoCooldown.set(dedupKey, Date.now() + MODEL_INFO_FAILURE_COOLDOWN_MS);
+        return existingCached || createEmptyModelInfo();
+    })();
+
+    inFlightModelInfoRequests.set(dedupKey, requestPromise);
+    try {
+        return await requestPromise;
+    } finally {
+        if (inFlightModelInfoRequests.get(dedupKey) === requestPromise) {
+            inFlightModelInfoRequests.delete(dedupKey);
+        }
+    }
 }
 
 export async function getLoadedLorasTriggerWords(loraPaths, loraList = [], forceRefresh = false) {
@@ -642,9 +727,30 @@ export async function getLoadedLorasTriggerWords(loraPaths, loraList = [], force
     }
 
     const tagToSourcesMap = new Map();
+    const infos = new Array(loraPaths.length);
+    const pendingIndices = [];
 
-    // Fetch model infos in parallel
-    const infos = await Promise.all(loraPaths.map(p => fetchLoraModelInfo(p, loraList, forceRefresh)));
+    for (let idx = 0; idx < loraPaths.length; idx++) {
+        const p = loraPaths[idx];
+        const cached = !forceRefresh ? modelInfoCache.get(p) : null;
+        if (cached) {
+            infos[idx] = cached;
+        } else {
+            pendingIndices.push(idx);
+        }
+    }
+
+    if (pendingIndices.length > 0) {
+        let cursor = 0;
+        const workerCount = Math.min(TRIGGER_FETCH_CONCURRENCY, pendingIndices.length);
+        const workers = Array.from({ length: workerCount }, async () => {
+            while (cursor < pendingIndices.length) {
+                const idx = pendingIndices[cursor++];
+                infos[idx] = await fetchLoraModelInfo(loraPaths[idx], loraList, forceRefresh);
+            }
+        });
+        await Promise.all(workers);
+    }
 
     // Insert into map in order of active LoRAs
     loraPaths.forEach((p, idx) => {

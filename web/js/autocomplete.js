@@ -4,10 +4,11 @@ import { getFixedCaretCoordinates } from "./caret-position.js";
 import { isLoraManagerAvailable, fetchLoraManagerPreviewUrl, getLoadedLorasTriggerWords, formatSourcesShortLabel, getCachedLoraPreviewUrl, openCivitaiUrl, resolveCivitaiUrl, getEffectiveIntegrationsSettings, getLoraManagerIconImg, getExternalLinkMeta, fetchLoraModelInfo, fetchLMSyntaxFormat, getCachedLMSyntaxFormat, getLastLMSettingsFetchTime, modelInfoCache, modelThumbStatusCache, modelThumbMediaTypeCache, detectMediaType, PLACEHOLDER_IMG_URL, ERROR_404_IMG_URL } from "./lora-manager-provider.js";
 import { openLoraInfoModal } from "./lora-info-modal.js";
 import { formatTagUnderscores, buildUnderscoreExclusionSet, getEffectiveFormattingSettings, isKeepUnderscoresTextarea } from "./auto-formatter.js";
-import { getActiveControllerNode } from "./main.js";
+import { getActiveControllerNode, getAppGraph } from "./main.js";
 
 const SKIM_DEBOUNCE_MS = 200;
 const HOVER_DEBOUNCE_MS = 200;
+const NATURAL_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
 // Category definitions
 const DANBOORU_CATEGORIES = {
@@ -339,10 +340,15 @@ function scoreAndFilterModelItem(item, subQuery) {
         return { match: true, score: 0 };
     }
 
-    const fullPath = (item.rawPath || item.rawName || item.cleanName || "").replace(/\\/g, "/");
-    const fullPathLower = fullPath.toLowerCase();
-    const cleanLower = (item.cleanName || "").toLowerCase();
-    const subfolderLower = (item.subfolder || "").toLowerCase();
+    const fullPathLower = item.fullPathLower !== undefined
+        ? item.fullPathLower
+        : (item.rawPath || item.rawName || item.cleanName || "").replace(/\\/g, "/").toLowerCase();
+    const cleanLower = item.cleanLower !== undefined
+        ? item.cleanLower
+        : (item.cleanName || "").toLowerCase();
+    const subfolderLower = item.subfolderLower !== undefined
+        ? item.subfolderLower
+        : (item.subfolder || "").toLowerCase();
 
     const lastSlash = q.lastIndexOf("/");
 
@@ -397,7 +403,7 @@ function scoreAndFilterModelItem(item, subQuery) {
     return { match: false, score: 0 };
 }
 
-function getLoraFolderSuggestions(loras, subQuery) {
+function getLoraFolderSuggestions(subfoldersOrLoras, subQuery) {
     const q = (subQuery || "").trim();
     const qLower = q.toLowerCase();
     const lastSlash = qLower.lastIndexOf("/");
@@ -418,11 +424,13 @@ function getLoraFolderSuggestions(loras, subQuery) {
     const seenDirs = new Set();
     const folderItems = [];
 
-    loras.forEach(l => {
-        const subfolder = extractSubfolderPath(l);
-        const subfolderLower = subfolder.toLowerCase();
+    for (let i = 0; i < subfoldersOrLoras.length; i++) {
+        const entry = subfoldersOrLoras[i];
+        const subfolder = typeof entry === "string" ? extractSubfolderPath(entry) : entry.subfolder;
+        if (!subfolder) continue;
+        const subfolderLower = typeof entry === "string" ? subfolder.toLowerCase() : entry.subfolderLower;
 
-        if (subfolder && (prefixLower === "" || subfolderLower.startsWith(prefixLower) || subfolderLower === currentFolderLower)) {
+        if (prefixLower === "" || subfolderLower.startsWith(prefixLower) || subfolderLower === currentFolderLower) {
             let rel = "";
             let originalPrefix = "";
 
@@ -458,9 +466,26 @@ function getLoraFolderSuggestions(loras, subQuery) {
                 }
             }
         }
-    });
-    folderItems.sort((a, b) => (a.cleanName || "").localeCompare(b.cleanName || "", undefined, { numeric: true, sensitivity: "base" }));
+    }
+    folderItems.sort((a, b) => NATURAL_COLLATOR.compare(a.cleanName || "", b.cleanName || ""));
     return folderItems;
+}
+
+const LORA_TAG_REGEX = /<lora:([^:>]+)(?::[^>]*)?>/gi;
+const TRIGGER_SESSION_REFRESH_TTL_MS = 15000;
+
+function collectGraphNodes(graph, out = [], visited = new Set()) {
+    if (!graph || visited.has(graph)) return out;
+    visited.add(graph);
+    const nodes = Array.isArray(graph._nodes) ? graph._nodes : (Array.isArray(graph.nodes) ? graph.nodes : []);
+    for (const node of nodes) {
+        if (!node) continue;
+        out.push(node);
+        if (node.subgraph) {
+            collectGraphNodes(node.subgraph, out, visited);
+        }
+    }
+    return out;
 }
 
 function getActiveWorkflowLoras(currentText = "") {
@@ -468,41 +493,64 @@ function getActiveWorkflowLoras(currentText = "") {
 
     try {
         if (typeof window !== "undefined") {
-            const appInstance = window.app || (typeof app !== "undefined" ? app : null);
-            if (appInstance && appInstance.graph && Array.isArray(appInstance.graph._nodes)) {
-                appInstance.graph._nodes.forEach(node => {
-                    if (node && node.mode === 0) {
-                        const typeLower = String(node.type || node.comfyClass || node.title || "").toLowerCase();
-                        const isLoader = typeLower.replace(/\s+/g, "").includes("loraloader") || typeLower.includes("loramanager");
+            const rootGraph = getAppGraph() || window.app?.rootGraph || window.app?.graph || (typeof app !== "undefined" ? (app?.rootGraph || app?.graph) : null);
+            const allNodes = collectGraphNodes(rootGraph);
 
-                        if (isLoader && Array.isArray(node.widgets)) {
-                            node.widgets.forEach(w => {
-                                if (!w) return;
-                                const val = String(w.value || "").trim();
-                                if (!val || val === "None" || val === "none") return;
+            for (const node of allNodes) {
+                if (!node || node.mode === 2 || node.mode === 4) continue;
 
-                                // Extract <lora:path:weight> syntax from textareas (e.g. Lora Loader LoraManager)
-                                const loraMatches = val.matchAll(/<lora:([^:>]+)(?::[0-9.-]+)?>/gi);
-                                for (const m of loraMatches) {
-                                    if (m[1]) activeLoras.add(m[1].trim());
-                                }
+                const typeLower = String(node.type || node.comfyClass || node.title || "").toLowerCase();
+                const isLoader = typeLower.replace(/\s+/g, "").includes("loraloader") || typeLower.includes("loramanager");
 
-                                // Extract combo / filename values
-                                const wNameLower = String(w.name || "").toLowerCase();
-                                if (wNameLower.includes("lora") && !val.startsWith("<lora:")) {
-                                    activeLoras.add(val);
-                                }
-                            });
+                if (!isLoader || !Array.isArray(node.widgets)) continue;
+
+                // Prefer structured loras array widget when present (respects per-item active toggles)
+                const structuredLoraWidgets = node.widgets.filter(w =>
+                    w && Array.isArray(w.value) && w.value.some(item => item && typeof item === "object" && typeof item.name === "string")
+                );
+
+                if (structuredLoraWidgets.length > 0) {
+                    for (const w of structuredLoraWidgets) {
+                        for (const item of w.value) {
+                            if (item && typeof item.name === "string" && item.name.trim() && item.active !== false) {
+                                activeLoras.add(item.name.trim());
+                            }
                         }
                     }
-                });
+                    continue;
+                }
+
+                for (const w of node.widgets) {
+                    if (!w || w.value === null || w.value === undefined) continue;
+
+                    if (typeof w.value === "string") {
+                        const val = w.value.trim();
+                        if (!val || val === "None" || val === "none") continue;
+
+                        const loraMatches = val.matchAll(LORA_TAG_REGEX);
+                        for (const m of loraMatches) {
+                            if (m[1]) activeLoras.add(m[1].trim());
+                        }
+
+                        const wNameLower = String(w.name || "").toLowerCase();
+                        if (wNameLower.includes("lora") && !val.startsWith("<lora:")) {
+                            activeLoras.add(val);
+                        }
+                    } else if (typeof w.value === "object" && !Array.isArray(w.value)) {
+                        // Support object-shaped loader widgets (e.g. Power Lora Loader)
+                        const loraVal = w.value.lora;
+                        if (typeof loraVal === "string" && loraVal.trim() && loraVal !== "None" && loraVal !== "none" && w.value.on !== false) {
+                            activeLoras.add(loraVal.trim());
+                        }
+                    }
+                }
             }
         }
     } catch (_) {}
 
     if (currentText) {
         try {
-            const loraMatches = String(currentText).matchAll(/<lora:([^:>]+)(?::[0-9.-]+)?>/gi);
+            const loraMatches = String(currentText).matchAll(LORA_TAG_REGEX);
             for (const m of loraMatches) {
                 if (m[1]) activeLoras.add(m[1].trim());
             }
@@ -595,16 +643,22 @@ export class TagCompleteEngine {
         this.extraTags = [];
         this.loadedDictionaries = [];
         this.translations = new Map();
-        this.reverseTranslations = new Map();
+        this.translationsLower = new Map();
         this.loras = [];
+        this.loraIndex = [];
+        this.loraSubfolders = [];
         this.loraDuplicatesSet = new Set();
         this.isInsideLoraPrefixSession = false;
+        this.isInsideTriggerPrefixSession = false;
+        this.lastTriggerRefreshTime = 0;
+        this.searchSeq = 0;
         this.embeddings = [];
         this.wildcards = [];
         this.wildcardCache = new Map();
         this.currentLoadedTagFile = null;
         this.currentLoadedExtraFiles = null;
         this.currentLoadedTranslationFile = null;
+        this.currentLoadedOldFormat = null;
 
         this.target = null;
         this.isVisible = false;
@@ -763,7 +817,7 @@ export class TagCompleteEngine {
                             const localVal = localValRaw !== null ? JSON.parse(localValRaw) : undefined;
                             if (localVal !== val) {
                                 localStorage.setItem(storageKey, JSON.stringify(val));
-                                const camelKey = key.charAt(0).toLowerCase() + key.slice(1);
+                                const camelKey = key === "TranslationOldFormat" ? "oldFormat" : (key.charAt(0).toLowerCase() + key.slice(1));
                                 if (camelKey in settingValues) {
                                     settingValues[camelKey] = val;
                                     if (camelKey === "restoreChoicesOnPngImport") {
@@ -1045,6 +1099,19 @@ export class TagCompleteEngine {
             }
         }, { passive: true });
 
+        if (window.visualViewport) {
+            window.visualViewport.addEventListener("resize", () => {
+                if (this.isVisible && this.target) {
+                    this.updatePosition();
+                }
+            });
+            window.visualViewport.addEventListener("scroll", () => {
+                if (this.isVisible && this.target) {
+                    this.updatePosition();
+                }
+            });
+        }
+
         // Hide popup on click outside
         document.addEventListener("mousedown", (e) => {
             if (
@@ -1082,11 +1149,13 @@ export class TagCompleteEngine {
 
     async loadAllData(force = false) {
         const effDicts = getEffectiveDictionarySettings();
+        const useOldFormat = !!settingValues.oldFormat;
 
         if (!force &&
             this.currentLoadedTagFile === effDicts.tagFile &&
             this.currentLoadedExtraFiles === effDicts.extraFiles &&
             this.currentLoadedTranslationFile === effDicts.translationFile &&
+            this.currentLoadedOldFormat === useOldFormat &&
             this.mainTags && this.mainTags.length > 0) {
             return;
         }
@@ -1094,22 +1163,46 @@ export class TagCompleteEngine {
         this.currentLoadedTagFile = effDicts.tagFile;
         this.currentLoadedExtraFiles = effDicts.extraFiles;
         this.currentLoadedTranslationFile = effDicts.translationFile;
+        this.currentLoadedOldFormat = useOldFormat;
 
         // 0. Build dynamic index of all active loaded dictionaries
         this.loadedDictionaries = buildLoadedDictionaryIndex(effDicts.tagFile, effDicts.extraFiles);
 
+        this.translations.clear();
+        this.translationsLower.clear();
+
+        const buildTagEntry = (row, sourceFileLower, sourceLabel, isE621) => {
+            const name = row[0] || "";
+            const nameLower = name.toLowerCase();
+            const cleanNameLower = nameLower.replace(/\\/g, "");
+            const aliases = row[3] ? row[3].split(",").map(a => a.trim()).filter(Boolean) : [];
+            const aliasesMeta = aliases.length > 0
+                ? aliases.map(raw => {
+                    const lower = raw.toLowerCase();
+                    return { raw, lower, cleanLower: lower.replace(/\\/g, "") };
+                })
+                : null;
+            return {
+                name,
+                nameLower,
+                cleanNameLower,
+                category: parseInt(row[1], 10) || 0,
+                count: parseInt(row[2], 10) || 0,
+                aliases,
+                aliasesMeta,
+                sourceFile: sourceFileLower,
+                isE621,
+                sourceLabel
+            };
+        };
+
         // 1. Load Main Tags
         if (effDicts.tagFile && effDicts.tagFile !== "None") {
             const mainLabel = formatSourceLabel(effDicts.tagFile);
+            const mainFileLower = effDicts.tagFile.toLowerCase();
+            const mainIsE621 = mainFileLower.includes("e621");
             const raw = await this.loadCSVFile(effDicts.tagFile);
-            this.mainTags = raw.map(row => ({
-                name: row[0] || "",
-                category: parseInt(row[1], 10) || 0,
-                count: parseInt(row[2], 10) || 0,
-                aliases: row[3] ? row[3].split(",").map(a => a.trim()).filter(Boolean) : [],
-                sourceFile: effDicts.tagFile.toLowerCase(),
-                sourceLabel: mainLabel
-            }));
+            this.mainTags = raw.map(row => buildTagEntry(row, mainFileLower, mainLabel, mainIsE621));
         } else {
             this.mainTags = [];
         }
@@ -1124,47 +1217,36 @@ export class TagCompleteEngine {
 
             for (const ef of extraFileNames) {
                 const extraLabel = formatSourceLabel(ef);
+                const extraFileLower = ef.toLowerCase();
+                const extraIsE621 = extraFileLower.includes("e621");
                 const raw = await this.loadCSVFile(ef);
                 raw.forEach(row => {
-                    const tagObj = {
-                        name: row[0] || "",
-                        category: parseInt(row[1], 10) || 0,
-                        count: parseInt(row[2], 10) || 0,
-                        aliases: row[3] ? row[3].split(",").map(a => a.trim()).filter(Boolean) : [],
-                        sourceFile: ef.toLowerCase(),
-                        sourceLabel: extraLabel
-                    };
+                    const tagObj = buildTagEntry(row, extraFileLower, extraLabel, extraIsE621);
                     this.extraTags.push(tagObj);
 
                     // If extra file has 5th column translation, map it directly
                     if (row[4]) {
-                        this.translations.set(tagObj.name.toLowerCase(), row[4]);
+                        this.translations.set(tagObj.nameLower, row[4]);
+                        this.translationsLower.set(tagObj.nameLower, row[4].toLowerCase().trim());
                     }
                 });
             }
         }
 
-        // 3. Load Translation File
-        this.translations.clear();
-        this.reverseTranslations.clear();
+        // 3. Load Translation File (overrides extra file 5th-column translations on overlap)
         if (effDicts.translationFile && effDicts.translationFile !== "None") {
             const rawTrans = await this.loadCSVFile(effDicts.translationFile);
             rawTrans.forEach(row => {
                 const tag = (row[0] || "").trim().toLowerCase();
                 let trans = "";
-                if (row.length > 2) {
-                    trans = row[1] || "";
-                } else if (row.length === 2) {
+                if (useOldFormat && row.length >= 3) {
+                    trans = row[2] || "";
+                } else if (row.length >= 2) {
                     trans = row[1] || "";
                 }
                 if (tag && trans) {
                     this.translations.set(tag, trans);
-
-                    const transLower = trans.toLowerCase();
-                    if (!this.reverseTranslations.has(transLower)) {
-                        this.reverseTranslations.set(transLower, []);
-                    }
-                    this.reverseTranslations.get(transLower).push(row[0].trim());
+                    this.translationsLower.set(tag, trans.toLowerCase().trim());
                 }
             });
         }
@@ -1189,17 +1271,59 @@ export class TagCompleteEngine {
 
     rebuildLoraDuplicatesSet() {
         this.loraDuplicatesSet = new Set();
+        this.loraIndex = [];
+        this.loraSubfolders = [];
         if (!Array.isArray(this.loras)) return;
+
         const nameCounts = new Map();
-        for (const l of this.loras) {
-            const base = getCleanModelName(l).toLowerCase();
-            nameCounts.set(base, (nameCounts.get(base) || 0) + 1);
+        const seenSubfolders = new Set();
+        const entries = [];
+
+        for (let i = 0; i < this.loras.length; i++) {
+            const rawPath = this.loras[i];
+            const cleanName = getCleanModelName(rawPath);
+            const cleanLower = cleanName.toLowerCase();
+            nameCounts.set(cleanLower, (nameCounts.get(cleanLower) || 0) + 1);
+
+            const subfolder = extractSubfolderPath(rawPath);
+            const subfolderLower = subfolder.toLowerCase();
+            if (subfolder && !seenSubfolders.has(subfolderLower)) {
+                seenSubfolders.add(subfolderLower);
+                this.loraSubfolders.push({ subfolder, subfolderLower });
+            }
+
+            const insertPath = subfolder ? `${subfolder}/${cleanName}` : cleanName;
+            const fullPathNorm = String(rawPath || cleanName).replace(/\\/g, "/");
+            const fullPathLower = fullPathNorm.toLowerCase();
+            const rawPathSortKey = String(rawPath || cleanName).toLowerCase();
+
+            entries.push({
+                rawPath,
+                cleanName,
+                cleanLower,
+                subfolder,
+                subfolderLower,
+                insertPath,
+                fullPathNorm,
+                fullPathLower,
+                rawPathSortKey,
+                isDuplicate: false,
+                orderIdx: 0
+            });
         }
+
         for (const [name, count] of nameCounts) {
             if (count > 1) {
                 this.loraDuplicatesSet.add(name);
             }
         }
+
+        entries.sort((a, b) => NATURAL_COLLATOR.compare(a.rawPathSortKey, b.rawPathSortKey));
+        for (let i = 0; i < entries.length; i++) {
+            entries[i].isDuplicate = this.loraDuplicatesSet.has(entries[i].cleanLower);
+            entries[i].orderIdx = i;
+        }
+        this.loraIndex = entries;
     }
 
     async fetchWildcardLines(fileName) {
@@ -1276,7 +1400,7 @@ export class TagCompleteEngine {
             }
             const nameA = (a.display || a.text || "").toLowerCase();
             const nameB = (b.display || b.text || "").toLowerCase();
-            return nameA.localeCompare(nameB, undefined, { numeric: true, sensitivity: "base" });
+            return NATURAL_COLLATOR.compare(nameA, nameB);
         });
 
         return items;
@@ -1539,15 +1663,17 @@ export class TagCompleteEngine {
                 const seen = new Set();
                 const rawKeyword = rawSub.trim().toLowerCase();
 
+                const searchTrans = !!settingValues.searchTranslation;
+                const atSubClean = "@" + subClean;
+
                 const collectSubQuery = (list) => {
                     if (!Array.isArray(list)) return;
                     for (const t of list) {
-                        const nameLower = (t.name || "").toLowerCase();
-                        const cleanTagNameLower = nameLower.replace(/\\/g, "");
+                        const nameLower = t.nameLower !== undefined ? t.nameLower : (t.name || "").toLowerCase();
+                        const cleanTagNameLower = t.cleanNameLower !== undefined ? t.cleanNameLower : nameLower.replace(/\\/g, "");
                         if (seen.has(nameLower)) continue;
 
-                        const tagTrans = this.translations.get(nameLower);
-                        const cleanTrans = (tagTrans && settingValues.searchTranslation) ? tagTrans.toLowerCase().trim() : null;
+                        const cleanTrans = searchTrans ? (this.translationsLower.get(nameLower) || null) : null;
 
                         if (t.category === 1) {
                             let matched = false;
@@ -1559,14 +1685,13 @@ export class TagCompleteEngine {
                             }
 
                             // 2. Alias Prefix Match
-                            if (!matched && t.aliases && t.aliases.length > 0) {
-                                for (const al of t.aliases) {
-                                    const alClean = al.toLowerCase().replace(/\\/g, "");
-                                    const alTrans = settingValues.searchTranslation ? this.translations.get(al.toLowerCase()) : null;
-                                    const alTransClean = alTrans ? alTrans.toLowerCase().trim() : null;
-                                    if (alClean.startsWith(subClean) || (alTransClean && alTransClean.startsWith(rawKeyword))) {
+                            if (!matched && t.aliasesMeta) {
+                                for (let j = 0; j < t.aliasesMeta.length; j++) {
+                                    const al = t.aliasesMeta[j];
+                                    const alTransClean = searchTrans ? (this.translationsLower.get(al.lower) || null) : null;
+                                    if (al.cleanLower.startsWith(subClean) || (alTransClean && alTransClean.startsWith(rawKeyword))) {
                                         seen.add(nameLower);
-                                        prefixArtists.push({ tag: t, alias: al });
+                                        prefixArtists.push({ tag: t, alias: al.raw });
                                         matched = true;
                                         break;
                                     }
@@ -1583,24 +1708,23 @@ export class TagCompleteEngine {
                             }
 
                             // 4. Alias Contains Match
-                            if (!matched && t.aliases && t.aliases.length > 0) {
-                                for (const al of t.aliases) {
-                                    const alClean = al.toLowerCase().replace(/\\/g, "");
-                                    const alTrans = settingValues.searchTranslation ? this.translations.get(al.toLowerCase()) : null;
-                                    const alTransClean = alTrans ? alTrans.toLowerCase().trim() : null;
-                                    if (alClean.includes(subClean) || (alTransClean && alTransClean.includes(rawKeyword))) {
+                            if (!matched && t.aliasesMeta) {
+                                for (let j = 0; j < t.aliasesMeta.length; j++) {
+                                    const al = t.aliasesMeta[j];
+                                    const alTransClean = searchTrans ? (this.translationsLower.get(al.lower) || null) : null;
+                                    if (al.cleanLower.includes(subClean) || (alTransClean && alTransClean.includes(rawKeyword))) {
                                         seen.add(nameLower);
-                                        containsArtists.push({ tag: t, alias: al });
+                                        containsArtists.push({ tag: t, alias: al.raw });
                                         matched = true;
                                         break;
                                     }
                                 }
                             }
                         } else {
-                            if (nameLower.startsWith("@" + subClean)) {
+                            if (nameLower.startsWith(atSubClean)) {
                                 seen.add(nameLower);
                                 prefixOthers.push({ tag: t, alias: null });
-                            } else if (nameLower.includes("@" + subClean)) {
+                            } else if (nameLower.includes(atSubClean)) {
                                 seen.add(nameLower);
                                 containsOthers.push({ tag: t, alias: null });
                             }
@@ -1646,71 +1770,66 @@ export class TagCompleteEngine {
 
             const loraPathMode = intSettings.loraPathMode || "Auto";
             const isLMSyntaxFull = (getCachedLMSyntaxFormat() === "full");
-
-            const rawList = this.loras.map(l => {
-                const cleanName = getCleanModelName(l);
-                const subfolder = extractSubfolderPath(l);
-                const insertPath = subfolder ? `${subfolder}/${cleanName}` : cleanName;
-                const isDuplicate = this.loraDuplicatesSet ? this.loraDuplicatesSet.has(cleanName.toLowerCase()) : false;
-
-                let shouldInsertPath = false;
-                if (loraPathMode === "Full Path") {
-                    shouldInsertPath = true;
-                } else if (loraPathMode === "Filename Only") {
-                    shouldInsertPath = false;
-                } else { // "Auto" (Default)
-                    if (isLoraManagerAvailable() && isLMSyntaxFull) {
-                        shouldInsertPath = true;
-                    } else {
-                        shouldInsertPath = isDuplicate;
-                    }
-                }
-
-                const finalInsertName = shouldInsertPath ? insertPath : cleanName;
-
-                return {
-                    text: `<lora:${finalInsertName}:1.0>`,
-                    display: `<lora:${cleanName}:1.0>`,
-                    type: "lora",
-                    category: "lora",
-                    count: 0,
-                    subfolder: subfolder,
-                    source: "lora",
-                    sourceLabel: "LoRA",
-                    cleanName: cleanName,
-                    insertPath: insertPath,
-                    isDuplicate: isDuplicate,
-                    rawPath: l,
-                    rawName: l
-                };
-            });
+            const forceFullPath = loraPathMode === "Full Path" || (loraPathMode === "Auto" && isLoraManagerAvailable() && isLMSyntaxFull);
+            const forceFilenameOnly = loraPathMode === "Filename Only";
 
             // Pinned immediate subfolders at current navigation path (A-Z)
-            const folderItems = getLoraFolderSuggestions(this.loras, sub);
+            const folderItems = getLoraFolderSuggestions(this.loraSubfolders, sub);
 
-            // Unified scoring, A-Z full-path sorting and Favor ranking
+            // Unified scoring, A-Z full-path sorting and Favor ranking using pre-sorted loraIndex
             const favorThreshold = settingValues.favorMinCount !== undefined ? settingValues.favorMinCount : 5;
+            const maxLimit = settingValues.maxSuggestions || 15;
+            const useFreqSort = !!settingValues.frequencySort;
             const favorPool = [];
             const normalPool = [];
 
-            rawList.forEach(item => {
-                const scored = scoreAndFilterModelItem(item, sub);
-                if (!scored.match) return;
+            const toLoraCandidate = (entry, score, userUsage, isFav) => {
+                const shouldInsertPath = forceFullPath ? true : (forceFilenameOnly ? false : entry.isDuplicate);
+                const finalInsertName = shouldInsertPath ? entry.insertPath : entry.cleanName;
+                return {
+                    text: `<lora:${finalInsertName}:1.0>`,
+                    display: `<lora:${entry.cleanName}:1.0>`,
+                    type: "lora",
+                    category: "lora",
+                    count: 0,
+                    subfolder: entry.subfolder,
+                    source: "lora",
+                    sourceLabel: "LoRA",
+                    cleanName: entry.cleanName,
+                    insertPath: entry.insertPath,
+                    isDuplicate: entry.isDuplicate,
+                    rawPath: entry.rawPath,
+                    rawName: entry.rawPath,
+                    score,
+                    userUsageCount: userUsage,
+                    isFav,
+                    orderIdx: entry.orderIdx
+                };
+            };
 
-                item.score = scored.score;
+            for (let i = 0; i < this.loraIndex.length; i++) {
+                const entry = this.loraIndex[i];
+                const scored = scoreAndFilterModelItem(entry, sub);
+                if (!scored.match) continue;
 
-                const fullPath = (item.rawPath || item.rawName || item.cleanName || "").replace(/\\/g, "/");
-                const userUsage = this.getTagUsage(item.cleanName) || this.getTagUsage(fullPath) || this.getTagUsage(item.text) || 0;
-                item.userUsageCount = userUsage;
-
-                if (settingValues.frequencySort && userUsage >= favorThreshold) {
-                    item.isFav = true;
-                    favorPool.push(item);
-                } else {
-                    item.isFav = false;
-                    normalPool.push(item);
+                let userUsage = 0;
+                if (useFreqSort) {
+                    userUsage = this.getTagUsage(entry.cleanName) || this.getTagUsage(entry.fullPathNorm) || 0;
+                    if (!userUsage) {
+                        const shouldInsertPath = forceFullPath ? true : (forceFilenameOnly ? false : entry.isDuplicate);
+                        const finalInsertName = shouldInsertPath ? entry.insertPath : entry.cleanName;
+                        userUsage = this.getTagUsage(`<lora:${finalInsertName}:1.0>`) || 0;
+                    }
                 }
-            });
+
+                if (useFreqSort && userUsage >= favorThreshold) {
+                    favorPool.push(toLoraCandidate(entry, scored.score, userUsage, true));
+                } else if (sub || normalPool.length < maxLimit) {
+                    normalPool.push(toLoraCandidate(entry, scored.score, userUsage, false));
+                } else if (!useFreqSort) {
+                    break;
+                }
+            }
 
             // 1. Sort Favor pool by score descending, then usage count
             favorPool.sort((a, b) => (b.score !== a.score ? b.score - a.score : b.userUsageCount - a.userUsageCount));
@@ -1722,15 +1841,11 @@ export class TagCompleteEngine {
                 normalPool.push(...favorPool.slice(3));
             }
 
-            // 2. Sort normal pool: default to score descending, then strict A-Z by full relative subfolder path
-            normalPool.sort((a, b) => {
-                if (b.score !== a.score) return b.score - a.score;
-                const pathA = (a.rawPath || a.rawName || a.cleanName || "").toLowerCase();
-                const pathB = (b.rawPath || b.rawName || b.cleanName || "").toLowerCase();
-                return pathA.localeCompare(pathB, undefined, { numeric: true, sensitivity: "base" });
-            });
+            // 2. Sort normal pool: score descending, then precomputed natural A-Z orderIdx
+            if (sub || favorPool.length > 3) {
+                normalPool.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.orderIdx - b.orderIdx));
+            }
 
-            const maxLimit = settingValues.maxSuggestions || 15;
             return folderItems.concat(topFavors).concat(normalPool).slice(0, maxLimit);
         } else {
             this.isInsideLoraPrefixSession = false;
@@ -1798,7 +1913,7 @@ export class TagCompleteEngine {
                 if (b.score !== a.score) return b.score - a.score;
                 const pathA = (a.rawPath || a.cleanName || "").toLowerCase();
                 const pathB = (b.rawPath || b.cleanName || "").toLowerCase();
-                return pathA.localeCompare(pathB, undefined, { numeric: true, sensitivity: "base" });
+                return NATURAL_COLLATOR.compare(pathA, pathB);
             });
 
             const maxLimit = settingValues.maxSuggestions || 15;
@@ -1812,9 +1927,16 @@ export class TagCompleteEngine {
             const sub = extractTriggerKeyword(query);
             const normalizedSub = sub.replace(/ /g, "_").trim().toLowerCase();
 
+            const now = Date.now();
+            const shouldRefresh = !this.isInsideTriggerPrefixSession && (now - this.lastTriggerRefreshTime > TRIGGER_SESSION_REFRESH_TTL_MS);
+            this.isInsideTriggerPrefixSession = true;
+            if (shouldRefresh) {
+                this.lastTriggerRefreshTime = now;
+            }
+
             const triggerCandidates = [];
             if (activeLoras.length > 0) {
-                const triggerMap = await getLoadedLorasTriggerWords(activeLoras, this.loras, true);
+                const triggerMap = await getLoadedLorasTriggerWords(activeLoras, this.loras, shouldRefresh);
                 if (triggerMap && triggerMap.size > 0) {
                     let orderIdx = 0;
                     triggerMap.forEach((entry, tagLower) => {
@@ -1862,6 +1984,8 @@ export class TagCompleteEngine {
             // so users can see all loaded LoRA trigger words, with a safety hard ceiling of 300
             const TRIGGER_HARD_LIMIT = 300;
             return triggerCandidates.slice(0, TRIGGER_HARD_LIMIT);
+        } else {
+            this.isInsideTriggerPrefixSession = false;
         }
 
         // 3. Wildcard Trigger & Directory Hierarchy
@@ -2001,24 +2125,28 @@ export class TagCompleteEngine {
         const rawKeyword = searchKeyword.trim().toLowerCase();
         const isFilterModeOnly = isSlashMode && (activeDictFilter || activeCatFilter) && !normalizedQuery;
         const favorThreshold = Math.max(1, settingValues.favorMinCount !== undefined ? settingValues.favorMinCount : 5);
+        const activeDictFilenameLower = activeDictFilter ? activeDictFilter.filename.toLowerCase() : null;
+        const searchTrans = !!settingValues.searchTranslation;
+        const showTrans = !!settingValues.showTranslations;
+        const isSingleChar = normalizedQuery.length === 1 && normalizedQuery !== "/";
+        const underQuery = "_" + normalizedQuery;
+        const dashQuery = "-" + normalizedQuery;
+        const parenQuery = "(" + normalizedQuery;
         const seen = new Set();
 
         const processTag = (tagItem, isMainDict = true) => {
             const tagName = tagItem.name;
-            const tagNameLower = tagName.toLowerCase();
-            const cleanTagNameLower = tagNameLower.replace(/\\/g, "");
+            const tagNameLower = tagItem.nameLower !== undefined ? tagItem.nameLower : tagName.toLowerCase();
             if (seen.has(tagNameLower)) return;
 
             // Apply dictionary filter if active
-            if (activeDictFilter) {
-                if (tagItem.sourceFile !== activeDictFilter.filename.toLowerCase()) {
-                    return;
-                }
+            if (activeDictFilenameLower && tagItem.sourceFile !== activeDictFilenameLower) {
+                return;
             }
 
             // Apply category filter if active
             if (activeCatFilter) {
-                const tagSourceIsE621 = (tagItem.sourceFile || "").includes("e621");
+                const tagSourceIsE621 = tagItem.isE621 !== undefined ? tagItem.isE621 : (tagItem.sourceFile || "").includes("e621");
 
                 if (activeCatFilter.targetE621Only && !tagSourceIsE621) {
                     return;
@@ -2037,26 +2165,15 @@ export class TagCompleteEngine {
                 }
             }
 
-            let tier = 0; 
-            // Tier Hierarchy:
-            // 1 = Primary / Translation Exact Match
-            // 2 = Primary / Translation Prefix (Head) Match
-            // 3 = Alias Exact Match (demoted 1 tier below Primary Head match)
-            // 4 = Primary Word Boundary Match (_query, -query, (query)
-            // 5 = Alias Prefix / Word Boundary Match
-            // 6 = Primary / Translation Substring Fuzzy Match
-            // 7 = Alias Substring Fuzzy Match
+            const cleanTagNameLower = tagItem.cleanNameLower !== undefined ? tagItem.cleanNameLower : tagNameLower.replace(/\\/g, "");
+            const cleanTrans = searchTrans ? (this.translationsLower.get(tagNameLower) || null) : null;
 
+            let tier = 0;
             let matchedAlias = null;
+            let matchedAliasLower = null;
             let score = 0;
 
-            const tagTrans = this.translations.get(tagNameLower);
-            const cleanTrans = (tagTrans && settingValues.searchTranslation) ? tagTrans.toLowerCase().trim() : null;
-
-            const isSingleChar = normalizedQuery.length === 1 && normalizedQuery !== "/";
-
             if (isFilterModeOnly) {
-                // If user just typed "/danbooru", "/danbooru ", or "/artist", show all tags in scope sorted by count
                 tier = 1;
                 score = tagItem.count || 0;
             } else if (normalizedQuery.length > 0) {
@@ -2073,14 +2190,14 @@ export class TagCompleteEngine {
                 }
 
                 // 3. Alias Exact Match (Tier 3 - Placed below Primary Head/Prefix matches, Translation unaffected)
-                if (!tier && tagItem.aliases && tagItem.aliases.length > 0) {
-                    for (const al of tagItem.aliases) {
-                        const alClean = al.toLowerCase().replace(/\\/g, "");
-                        const alTrans = (settingValues.searchTranslation) ? this.translations.get(al.toLowerCase()) : null;
-                        const alTransClean = alTrans ? alTrans.toLowerCase().trim() : null;
-                        if (alClean === normalizedQuery || (alTransClean && alTransClean === rawKeyword)) {
+                if (!tier && tagItem.aliasesMeta) {
+                    for (let j = 0; j < tagItem.aliasesMeta.length; j++) {
+                        const al = tagItem.aliasesMeta[j];
+                        const alTransClean = searchTrans ? (this.translationsLower.get(al.lower) || null) : null;
+                        if (al.cleanLower === normalizedQuery || (alTransClean && alTransClean === rawKeyword)) {
                             tier = 3;
-                            matchedAlias = al;
+                            matchedAlias = al.raw;
+                            matchedAliasLower = al.lower;
                             break;
                         }
                     }
@@ -2088,29 +2205,28 @@ export class TagCompleteEngine {
 
                 // 4. Primary Tag Word Boundary Match (Tier 4 - e.g. `_query` or `-query` or `(query` in name)
                 if (!tier && !isSingleChar) {
-                    const isWordBoundary = cleanTagNameLower.includes("_" + normalizedQuery) ||
-                                           cleanTagNameLower.includes("-" + normalizedQuery) ||
-                                           cleanTagNameLower.includes("(" + normalizedQuery);
-                    if (isWordBoundary) {
+                    if (cleanTagNameLower.includes(underQuery) ||
+                        cleanTagNameLower.includes(dashQuery) ||
+                        cleanTagNameLower.includes(parenQuery)) {
                         tier = 4;
                     }
                 }
 
                 // 5. Alias Prefix & Word Boundary Match (Tier 5 - Head/Prefix always active; Word boundary active for length >= 2)
-                if (!tier && tagItem.aliases && tagItem.aliases.length > 0) {
-                    for (const al of tagItem.aliases) {
-                        const alClean = al.toLowerCase().replace(/\\/g, "");
-                        const alTrans = (settingValues.searchTranslation) ? this.translations.get(al.toLowerCase()) : null;
-                        const alTransClean = alTrans ? alTrans.toLowerCase().trim() : null;
-                        const isAliasPrefix = alClean.startsWith(normalizedQuery) || (alTransClean && alTransClean.startsWith(rawKeyword));
+                if (!tier && tagItem.aliasesMeta) {
+                    for (let j = 0; j < tagItem.aliasesMeta.length; j++) {
+                        const al = tagItem.aliasesMeta[j];
+                        const alTransClean = searchTrans ? (this.translationsLower.get(al.lower) || null) : null;
+                        const isAliasPrefix = al.cleanLower.startsWith(normalizedQuery) || (alTransClean && alTransClean.startsWith(rawKeyword));
                         const isAliasWordBoundary = !isSingleChar && (
-                            alClean.includes("_" + normalizedQuery) ||
-                            alClean.includes("-" + normalizedQuery) ||
-                            alClean.includes("(" + normalizedQuery)
+                            al.cleanLower.includes(underQuery) ||
+                            al.cleanLower.includes(dashQuery) ||
+                            al.cleanLower.includes(parenQuery)
                         );
                         if (isAliasPrefix || isAliasWordBoundary) {
                             tier = 5;
-                            matchedAlias = al;
+                            matchedAlias = al.raw;
+                            matchedAliasLower = al.lower;
                             break;
                         }
                     }
@@ -2124,14 +2240,14 @@ export class TagCompleteEngine {
                 }
 
                 // 7. Alias Substring Fuzzy Match (Tier 7 - Contains, active for length >= 2)
-                if (!tier && !isSingleChar && tagItem.aliases && tagItem.aliases.length > 0) {
-                    for (const al of tagItem.aliases) {
-                        const alClean = al.toLowerCase().replace(/\\/g, "");
-                        const alTrans = (settingValues.searchTranslation) ? this.translations.get(al.toLowerCase()) : null;
-                        const alTransClean = alTrans ? alTrans.toLowerCase().trim() : null;
-                        if (alClean.includes(normalizedQuery) || (alTransClean && alTransClean.includes(rawKeyword))) {
+                if (!tier && !isSingleChar && tagItem.aliasesMeta) {
+                    for (let j = 0; j < tagItem.aliasesMeta.length; j++) {
+                        const al = tagItem.aliasesMeta[j];
+                        const alTransClean = searchTrans ? (this.translationsLower.get(al.lower) || null) : null;
+                        if (al.cleanLower.includes(normalizedQuery) || (alTransClean && alTransClean.includes(rawKeyword))) {
                             tier = 7;
-                            matchedAlias = al;
+                            matchedAlias = al.raw;
+                            matchedAliasLower = al.lower;
                             break;
                         }
                     }
@@ -2140,14 +2256,15 @@ export class TagCompleteEngine {
 
             if (tier > 0) {
                 seen.add(tagNameLower);
-                const aliasTrans = matchedAlias ? this.translations.get(matchedAlias.toLowerCase()) : null;
+                const tagTrans = showTrans ? this.translations.get(tagNameLower) : null;
+                const aliasTrans = (showTrans && matchedAliasLower) ? this.translations.get(matchedAliasLower) : null;
 
                 let displayText = tagName;
                 if (matchedAlias) {
-                    const aliasLabel = aliasTrans && settingValues.showTranslations ? `${matchedAlias} [${aliasTrans}]` : matchedAlias;
-                    const tagLabel = tagTrans && settingValues.showTranslations ? `${tagName} [${tagTrans}]` : tagName;
+                    const aliasLabel = aliasTrans ? `${matchedAlias} [${aliasTrans}]` : matchedAlias;
+                    const tagLabel = tagTrans ? `${tagName} [${tagTrans}]` : tagName;
                     displayText = `${aliasLabel} ➝ ${tagLabel}`;
-                } else if (tagTrans && settingValues.showTranslations) {
+                } else if (tagTrans) {
                     displayText = `${tagName} [${tagTrans}]`;
                 }
 
@@ -2251,6 +2368,7 @@ export class TagCompleteEngine {
         }
 
         // Check for active workflow LoRA trigger words when LoRA Manager integration is enabled
+        let loadedTriggerMap = null;
         if (intSettings.loraManagerMode !== "Disabled" && isLoraManagerAvailable() && normalizedQuery.length > 0 && !isSlashMode) {
             try {
                 const currentEditingText = this.target ? this.target.value : "";
@@ -2259,6 +2377,7 @@ export class TagCompleteEngine {
                 if (activeLoras.length > 0) {
                     const triggerCandidates = [];
                     const triggerMap = await getLoadedLorasTriggerWords(activeLoras, this.loras);
+                    loadedTriggerMap = triggerMap;
 
                     if (triggerMap && triggerMap.size > 0) {
                         triggerMap.forEach((entry, tagLower) => {
@@ -2397,16 +2516,20 @@ export class TagCompleteEngine {
             }
         }
 
-        // Check active workflow LoRA trigger availability
+        // Check active workflow LoRA trigger availability only when "<" needs to decide whether to show "<trigger:"
         let hasActiveTriggers = false;
-        if (intSettings.loraManagerMode !== "Disabled" && isLoraManagerAvailable()) {
+        if (query === "<" && intSettings.loraManagerMode !== "Disabled" && isLoraManagerAvailable()) {
             try {
-                const currentEditingText = this.target ? this.target.value : "";
-                const activeLoras = getActiveWorkflowLoras(currentEditingText);
-                if (activeLoras.length > 0) {
-                    const triggerMap = await getLoadedLorasTriggerWords(activeLoras, this.loras);
-                    if (triggerMap && triggerMap.size > 0) {
-                        hasActiveTriggers = true;
+                if (loadedTriggerMap) {
+                    hasActiveTriggers = loadedTriggerMap.size > 0;
+                } else {
+                    const currentEditingText = this.target ? this.target.value : "";
+                    const activeLoras = getActiveWorkflowLoras(currentEditingText);
+                    if (activeLoras.length > 0) {
+                        const triggerMap = await getLoadedLorasTriggerWords(activeLoras, this.loras);
+                        if (triggerMap && triggerMap.size > 0) {
+                            hasActiveTriggers = true;
+                        }
                     }
                 }
             } catch (_) {}
@@ -2772,8 +2895,14 @@ export class TagCompleteEngine {
         const cardMargin = 10;
         const screenMargin = 10;
 
+        const vv = window.visualViewport;
+        const vvTop = vv ? vv.offsetTop : 0;
+        const vvLeft = vv ? vv.offsetLeft : 0;
+        const vvHeight = vv ? vv.height : window.innerHeight;
+        const vvWidth = vv ? vv.width : window.innerWidth;
+
         const spaceLeft = Math.max(0, rect.left - cardMargin - screenMargin);
-        const spaceRight = Math.max(0, window.innerWidth - rect.right - cardMargin - screenMargin);
+        const spaceRight = Math.max(0, vvWidth - rect.right - cardMargin - screenMargin);
 
         // Determine orientation based on user preference and available space
         const isPreferredRight = settingValues.previewPosition === "Right";
@@ -2792,18 +2921,28 @@ export class TagCompleteEngine {
             }
         }
 
+        const baseLeft = parseFloat(this.domContainer.style.left) || (rect.left + vvLeft);
         let left;
         if (!isFlippedRight) {
             // Left orientation: Position to the left of dropdown
-            left = (rect.left - cardMargin) - cardWidth;
+            left = baseLeft - cardMargin - cardWidth;
         } else {
             // Right orientation: Position to the right of dropdown
-            left = rect.right + cardMargin;
+            left = baseLeft + rect.width + cardMargin;
         }
 
-        let top = rect.top;
-        if (top + cardHeight > window.innerHeight - 10) {
-            top = Math.max(10, window.innerHeight - cardHeight - 10);
+        // Horizontal boundary clamping
+        const visibleRight = vvLeft + vvWidth;
+        if (left + cardWidth > visibleRight - 10) {
+            left = Math.max(vvLeft + 10, visibleRight - cardWidth - 10);
+        }
+        if (left < vvLeft + 10) {
+            left = vvLeft + 10;
+        }
+
+        let top = parseFloat(this.domContainer.style.top) || (rect.top + vvTop);
+        if (top + cardHeight > vvTop + vvHeight - 10) {
+            top = Math.max(vvTop + 10, vvTop + vvHeight - cardHeight - 10);
         }
 
         if (typeof this.loraPreviewCard.style.setProperty === "function") {
@@ -2823,7 +2962,12 @@ export class TagCompleteEngine {
         const numSources = this.triggerPreviewCard.querySelectorAll(".acTriggerCol").length || 1;
         const cardMargin = 10;
         const screenMargin = 10;
-        const availHeight = window.innerHeight - 30;
+        const vv = window.visualViewport;
+        const vvTop = vv ? vv.offsetTop : 0;
+        const vvLeft = vv ? vv.offsetLeft : 0;
+        const vvHeight = vv ? vv.height : window.innerHeight;
+        const vvWidth = vv ? vv.width : window.innerWidth;
+        const availHeight = vvHeight - 30;
 
         // 1. Calculate natural width dynamically based on column count (including all 12px column paddings)
         let baseNaturalWidth = 264;
@@ -2845,7 +2989,7 @@ export class TagCompleteEngine {
 
         // 2. Measure available space on left vs right of the dropdown candidate list (preserving 10px screen edge margin)
         const spaceLeft = Math.max(0, rect.left - cardMargin - screenMargin);
-        const spaceRight = Math.max(0, window.innerWidth - rect.right - cardMargin - screenMargin);
+        const spaceRight = Math.max(0, vvWidth - rect.right - cardMargin - screenMargin);
 
         // Determine orientation: Stay on preferred side unless space is less than 50% min-width AND other side has more space
         const isTriggerPreferredRight = settingValues.previewPosition === "Right";
@@ -2885,7 +3029,7 @@ export class TagCompleteEngine {
         const isCompoundVisible = this.compoundContainer && this.compoundContainer.style.display === "flex";
         let compoundHeight = 0;
         let compWidth = cardWidth;
-        const maxScreenBudget = window.innerHeight - 20;
+        const maxScreenBudget = vvHeight - 20;
 
         if (isCompoundVisible) {
             // Restore compound preset entries for row expansion
@@ -3040,13 +3184,23 @@ export class TagCompleteEngine {
         // Calculate horizontal positions
         let left;
         const maxSpanWidth = Math.max(cardWidth, compWidth);
+        const baseLeft = parseFloat(this.domContainer.style.left) || (rect.left + vvLeft);
 
         if (!isFlippedRight) {
             // Left orientation: Align to left side of dropdown
-            left = (rect.left - cardMargin) - maxSpanWidth;
+            left = baseLeft - cardMargin - maxSpanWidth;
         } else {
             // Right orientation: Align to right side of dropdown
-            left = rect.right + cardMargin;
+            left = baseLeft + rect.width + cardMargin;
+        }
+
+        // Horizontal boundary clamping
+        const visibleRight = vvLeft + vvWidth;
+        if (left + maxSpanWidth > visibleRight - 10) {
+            left = Math.max(vvLeft + 10, visibleRight - maxSpanWidth - 10);
+        }
+        if (left < vvLeft + 10) {
+            left = vvLeft + 10;
         }
 
         // Dynamically update Inverted U-Shape layout coordinates based on orientation
@@ -3071,11 +3225,11 @@ export class TagCompleteEngine {
 
         // Calculate vertical position with real-time DOM heights (10px gap between compound and preview)
         const totalHeight = isCompoundVisible ? (finalCompoundHeight + 10 + finalCardHeight) : finalCardHeight;
-        let top = rect.top;
+        let top = parseFloat(this.domContainer.style.top) || (rect.top + vvTop);
 
         // Vertical screen boundary clamping (lift upwards so full stack remains cleanly in viewport with 10px bottom margin)
-        if (top + totalHeight > window.innerHeight - 10) {
-            top = Math.max(10, window.innerHeight - totalHeight - 10);
+        if (top + totalHeight > vvTop + vvHeight - 10) {
+            top = Math.max(vvTop + 10, vvTop + vvHeight - totalHeight - 10);
         }
 
         if (isCompoundVisible) {
@@ -3990,13 +4144,20 @@ export class TagCompleteEngine {
             const popWidth = this.infoPopover.offsetWidth || 295;
             const popHeight = this.infoPopover.offsetHeight || 100;
 
-            const anchorCenterX = aRect.left + (aRect.width / 2);
-            let left = anchorCenterX - (popWidth / 2);
-            let top = aRect.top - popHeight - 8;
+            const vv = window.visualViewport;
+            const vvTop = vv ? vv.offsetTop : 0;
+            const vvLeft = vv ? vv.offsetLeft : 0;
+            const vvHeight = vv ? vv.height : window.innerHeight;
+            const vvWidth = vv ? vv.width : window.innerWidth;
 
-            if (left < 10) left = 10;
-            if (left + popWidth > window.innerWidth - 10) left = window.innerWidth - popWidth - 10;
-            if (top < 10) top = aRect.bottom + 8;
+            const anchorCenterX = aRect.left + (aRect.width / 2) + vvLeft;
+            let left = anchorCenterX - (popWidth / 2);
+            let top = (aRect.top + vvTop) - popHeight - 8;
+
+            const visibleRight = vvLeft + vvWidth;
+            if (left < vvLeft + 10) left = vvLeft + 10;
+            if (left + popWidth > visibleRight - 10) left = visibleRight - popWidth - 10;
+            if (top < vvTop + 10) top = (aRect.bottom + vvTop) + 8;
 
             const arrowOffset = Math.max(16, Math.min(popWidth - 16, anchorCenterX - left));
 
@@ -4021,18 +4182,36 @@ export class TagCompleteEngine {
         if (!this.target) return;
         const coords = getFixedCaretCoordinates(this.target, this.target.selectionStart);
 
-        let left = coords.left;
-        let top = coords.bottom + 6;
+        const vv = window.visualViewport;
+        const vvTop = vv ? vv.offsetTop : 0;
+        const vvLeft = vv ? vv.offsetLeft : 0;
+        const vvHeight = vv ? vv.height : window.innerHeight;
+        const vvWidth = vv ? vv.width : window.innerWidth;
+
+        let left = coords.left + vvLeft;
+        let top = coords.bottom + 6 + vvTop;
 
         this.domContainer.style.display = "block";
         const rect = this.domContainer.getBoundingClientRect();
 
-        // Viewport boundary clamping
-        if (top + rect.height > window.innerHeight - 10) {
-            top = Math.max(10, window.innerHeight - rect.height - 10);
+        const visibleBottom = vvTop + vvHeight;
+        const visibleRight = vvLeft + vvWidth;
+
+        // Viewport boundary clamping & flip upward if bottom space is constrained by virtual keyboard
+        if (top + rect.height > visibleBottom - 10) {
+            const spaceAbove = coords.top;
+            const spaceBelow = visibleBottom - (coords.bottom + 6 + vvTop);
+            if (spaceAbove > rect.height + 10 || spaceAbove > spaceBelow) {
+                top = Math.max(vvTop + 10, coords.top - rect.height - 6 + vvTop);
+            } else {
+                top = Math.max(vvTop + 10, visibleBottom - rect.height - 10);
+            }
         }
-        if (left + rect.width > window.innerWidth - 10) {
-            left = Math.max(10, window.innerWidth - rect.width - 10);
+        if (left + rect.width > visibleRight - 10) {
+            left = Math.max(vvLeft + 10, visibleRight - rect.width - 10);
+        }
+        if (left < vvLeft + 10) {
+            left = vvLeft + 10;
         }
 
         this.domContainer.style.left = `${left}px`;
@@ -4093,9 +4272,11 @@ export class TagCompleteEngine {
     }
 
     hide() {
+        this.searchSeq++;
         this.cancelPendingSearch();
         this.isVisible = false;
         this.isInsideLoraPrefixSession = false;
+        this.isInsideTriggerPrefixSession = false;
         this.unlockMouseHover();
         this.domContainer.style.display = "none";
         this.hideThumbnailPreview();
@@ -4121,9 +4302,19 @@ export class TagCompleteEngine {
             textToInsert = formatTagUnderscores(textToInsert, exclusionSet);
         }
 
-        const cleanFormatted = textToInsert + (fmtSettings.autoInsertComma ? ", " : " ");
+        let after = fullVal.substring(end);
+        let autoComma = fmtSettings.autoInsertComma;
+        const commaMatch = after.match(/^[ \t]*,+[ \t]*/);
+        if (commaMatch) {
+            if (autoComma) {
+                after = after.substring(commaMatch[0].length);
+            } else {
+                autoComma = false;
+            }
+        }
+
+        const cleanFormatted = textToInsert + (autoComma ? ", " : " ");
         const before = fullVal.substring(0, start);
-        const after = fullVal.substring(end);
 
         const nextVal = before + cleanFormatted + after;
         this.target.value = nextVal;
@@ -4230,7 +4421,7 @@ export class TagCompleteEngine {
         );
 
         // Multi-word and attached tail overlap detection
-        if (!item.type || item.type === "artist" || item.type === "wildcard_item" || item.type === "wildcard_syntax_complete") {
+        if (!item.type || item.type === "artist" || item.type === "trigger_word" || item.type === "wildcard_item" || item.type === "wildcard_syntax_complete") {
             const cleanChosen = insertText.toLowerCase().replace(/[\s_\\\-]+/g, "");
             const typedHead = (this.currentTagword || fullVal.substring(this.tagwordStart, this.tagwordEnd)).toLowerCase().replace(/[\s_\\\-]+/g, "");
 
@@ -4281,7 +4472,8 @@ export class TagCompleteEngine {
         }
 
         // 7. Grammar-Aware Context Sniffing on `after` (text immediately following the tagword)
-        if (!item.type || item.type === "wildcard_item" || item.type === "wildcard_syntax_complete" || item.type === "lora" || item.type === "embeddings") {
+        let hasExistingComma = false;
+        if (!isSpecialPrefix) {
             const colonMatch = after.match(/^[ \t]*:/);
             const bracketMatch = after.match(/^[ \t]*[\)\]\}]/);
             const pipeMatch = after.match(/^[ \t]*\|/);
@@ -4300,8 +4492,11 @@ export class TagCompleteEngine {
                 autoComma = false;
                 after = after.replace(/^[ \t]*/, "");
             } else if (commaMatch) {
-                // Case 3: Followed by existing comma(s) -> Absorb old comma(s) and isolating spaces
-                after = after.substring(commaMatch[0].length);
+                // Case 3: Followed by existing comma(s) -> Absorb old comma(s) and isolating spaces (Scheme B)
+                hasExistingComma = true;
+                if (autoComma) {
+                    after = after.substring(commaMatch[0].length);
+                }
             } else if (autoComma) {
                 // Case 4: Followed by normal text / spaces -> Absorb leading horizontal spaces to avoid double spacing
                 after = after.replace(/^[ \t]*/, "");
@@ -4320,11 +4515,12 @@ export class TagCompleteEngine {
         const isEndOfLineOrPrompt = /^[ \t]*(\r?\n|$)/.test(originalAfter);
 
         let newCursorPos;
-        if (isSpecialPrefix || isEndOfLineOrPrompt) {
-            // End of line/prompt or interactive prefix -> place cursor at the very end of inserted text (after comma/space)
+        if (isSpecialPrefix || isEndOfLineOrPrompt || hasExistingComma) {
+            // End of line/prompt, interactive prefix, or comma-absorbed mid-prompt completion
+            // -> place cursor at the very end of inserted text (after comma/space)
             newCursorPos = before.length + insertText.length;
         } else {
-            // Middle of prompt -> keep cursor right after the word's last character (before the inserted comma)
+            // Middle of prompt without existing comma -> keep cursor right after the word's last character
             newCursorPos = before.length + tagWordOnly.length;
         }
 
@@ -4357,7 +4553,10 @@ export class TagCompleteEngine {
         ) {
             this.target.focus();
             const newTagword = this.extractTagword(this.target);
-            this.results = await this.searchCandidates(newTagword);
+            const seq = ++this.searchSeq;
+            const results = await this.searchCandidates(newTagword);
+            if (seq !== this.searchSeq || !this.target) return;
+            this.results = results;
             this.selectedIndex = 0;
             this.renderResults();
             return;
@@ -4379,8 +4578,9 @@ export class TagCompleteEngine {
             return;
         }
 
+        const seq = ++this.searchSeq;
         const results = await this.searchCandidates(tagword);
-        if (!this.target) return;
+        if (seq !== this.searchSeq || !this.target) return;
         this.results = results;
         this.selectedIndex = 0;
         this.renderResults();
