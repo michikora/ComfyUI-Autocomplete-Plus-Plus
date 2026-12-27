@@ -10,7 +10,6 @@ const SKIM_DEBOUNCE_MS = 200;
 const HOVER_DEBOUNCE_MS = 200;
 const NATURAL_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
-// Category definitions
 const DANBOORU_CATEGORIES = {
     0: "general",
     1: "artist",
@@ -114,7 +113,6 @@ export function buildLoadedDictionaryIndex(mainFilename, extraFilesString) {
     const usedSlugs = new Set();
     const resultList = [];
 
-    // Pass 1: Files without spaces keep their exact raw base name
     fileInfos.forEach(info => {
         if (!info.hasSpace) {
             const slug = info.rawBase;
@@ -134,7 +132,6 @@ export function buildLoadedDictionaryIndex(mainFilename, extraFilesString) {
         }
     });
 
-    // Pass 2: Resolve slugs for filenames with spaces
     fileInfos.forEach(info => {
         if (info.hasSpace) {
             const words = info.rawBase.split(/\s+/).filter(Boolean);
@@ -145,7 +142,7 @@ export function buildLoadedDictionaryIndex(mainFilename, extraFilesString) {
             const candHyphen = words.join("-");
             const candPipe = words.join("|");
 
-            let chosenSlug = candPipe; // fallback
+            let chosenSlug = candPipe;
             for (const cand of [candPascal, candUnderscore, candHyphen]) {
                 if (!usedSlugs.has(cand.toLowerCase())) {
                     chosenSlug = cand;
@@ -192,33 +189,24 @@ export function getActiveCategories(dictFilter = null, allLoadedDictionaries = [
     const list = [];
     const prefixBase = dictFilter ? `/${dictFilter.slug} ` : "/";
 
-    // 0: General
     list.push({ num: 0, name: "general", prefix: `${prefixBase}general `, catIds: [0], alias: ["gen"] });
-    // 1: Artist
     list.push({ num: 1, name: "artist", prefix: `${prefixBase}artist `, catIds: [1], alias: ["art"] });
-    // 3: Copyright
     list.push({ num: 3, name: "copyright", prefix: `${prefixBase}copyright `, catIds: [3], alias: ["copy"] });
-    // 4: Character
     list.push({ num: 4, name: "character", prefix: `${prefixBase}character `, catIds: [4], alias: ["char"] });
 
-    // 5: Species (Only present when e621 is active)
     if (hasE621) {
         list.push({ num: 5, name: "species", prefix: `${prefixBase}species `, catIds: [5], targetE621Only: true, alias: ["spec"] });
     }
 
-    // Meta (Different category ID depending on dictionary)
+    // Meta category ID differs by dictionary: 5 for Danbooru/generic, 7 for e621
     if (hasDanbooruOrGeneric && hasE621) {
-        // Both loaded: meta maps to cat 5 for Danbooru/generic and cat 7 for e621
         list.push({ num: 7, name: "meta", prefix: `${prefixBase}meta `, catIds: [5, 7], isMeta: true, alias: [] });
     } else if (hasE621 && !hasDanbooruOrGeneric) {
-        // Only e621 loaded: meta is cat 7
         list.push({ num: 7, name: "meta", prefix: `${prefixBase}meta `, catIds: [7], isMeta: true, alias: [] });
     } else {
-        // Only Danbooru or Generic loaded: meta is cat 5 (species and lore excluded)
         list.push({ num: 5, name: "meta", prefix: `${prefixBase}meta `, catIds: [5], isMeta: true, alias: [] });
     }
 
-    // 8: Lore (Only present when e621 is active)
     if (hasE621) {
         list.push({ num: 8, name: "lore", prefix: `${prefixBase}lore `, catIds: [8], targetE621Only: true, alias: [] });
     }
@@ -250,7 +238,7 @@ function extractSubfolderPath(fullPath) {
 function isLoraPrefix(query) {
     if (!query.startsWith("<")) return false;
     const qLower = query.toLowerCase();
-    if (qLower.startsWith("<lora:")) return false; // Already full prefix
+    if (qLower.startsWith("<lora:")) return false;
     const prefix = "<lora:";
     return prefix.startsWith(qLower);
 }
@@ -356,7 +344,6 @@ function scoreAndFilterModelItem(item, subQuery) {
         const targetFolder = q.substring(0, lastSlash).trim();
         const fileSub = q.substring(lastSlash + 1).trim();
 
-        // Check if item is inside the requested targetFolder hierarchy (supports arbitrary depth)
         const folderMatches = subfolderLower === targetFolder ||
             subfolderLower.startsWith(targetFolder + "/") ||
             subfolderLower.endsWith("/" + targetFolder) ||
@@ -368,37 +355,34 @@ function scoreAndFilterModelItem(item, subQuery) {
         }
 
         if (!fileSub) {
-            // User entered "folder/" -> list all items in this folder
             return { match: true, score: 1000000 };
         }
 
-        // File-level scoring within the matching folder
         if (cleanLower === fileSub) {
-            return { match: true, score: 10000000 }; // Exact filename match
+            return { match: true, score: 10000000 };
         }
         if (cleanLower.startsWith(fileSub)) {
-            return { match: true, score: 5000000 }; // Prefix match
+            return { match: true, score: 5000000 };
         }
         if (cleanLower.includes("_" + fileSub) || cleanLower.includes("-" + fileSub)) {
-            return { match: true, score: 3000000 }; // Word boundary match
+            return { match: true, score: 3000000 };
         }
         if (cleanLower.includes(fileSub)) {
-            return { match: true, score: 1000000 }; // Substring match
+            return { match: true, score: 1000000 };
         }
         if (fullPathLower.includes(fileSub)) {
-            return { match: true, score: 500000 }; // Deep sub-subfolder path match
+            return { match: true, score: 500000 };
         }
 
         return { match: false, score: 0 };
     }
 
-    // No slash in query -> Global search across all folders
-    if (cleanLower === q) return { match: true, score: 10000000 }; // Exact filename
-    if (cleanLower.startsWith(q)) return { match: true, score: 5000000 }; // Prefix match
-    if (cleanLower.includes("_" + q) || cleanLower.includes("-" + q)) return { match: true, score: 3000000 }; // Word boundary
-    if (cleanLower.includes(q)) return { match: true, score: 1000000 }; // Substring match
-    if (subfolderLower.startsWith(q) || subfolderLower.includes("/" + q)) return { match: true, score: 800000 }; // Subfolder prefix
-    if (fullPathLower.includes(q)) return { match: true, score: 400000 }; // Full relative path substring
+    if (cleanLower === q) return { match: true, score: 10000000 };
+    if (cleanLower.startsWith(q)) return { match: true, score: 5000000 };
+    if (cleanLower.includes("_" + q) || cleanLower.includes("-" + q)) return { match: true, score: 3000000 };
+    if (cleanLower.includes(q)) return { match: true, score: 1000000 };
+    if (subfolderLower.startsWith(q) || subfolderLower.includes("/" + q)) return { match: true, score: 800000 };
+    if (fullPathLower.includes(q)) return { match: true, score: 400000 };
 
     return { match: false, score: 0 };
 }
@@ -537,7 +521,7 @@ function getActiveWorkflowLoras(currentText = "") {
                             activeLoras.add(val);
                         }
                     } else if (typeof w.value === "object" && !Array.isArray(w.value)) {
-                        // Support object-shaped loader widgets (e.g. Power Lora Loader)
+                        // Object-shaped loader widgets (e.g. Power Lora Loader)
                         const loraVal = w.value.lora;
                         if (typeof loraVal === "string" && loraVal.trim() && loraVal !== "None" && loraVal !== "none" && w.value.on !== false) {
                             activeLoras.add(loraVal.trim());
@@ -566,14 +550,12 @@ export function createThumbBadgeStack({ baseModel, civitaiUrl, hfUrl, isLMActive
     const stack = document.createElement("div");
     stack.className = "acThumbBadgeStack";
 
-    // 1. LM Badge (Top)
     const lmBadge = document.createElement("div");
     lmBadge.className = "acThumbBadge acThumbBadgeLm";
     lmBadge.title = "Managed by LoRA Manager";
     lmBadge.innerHTML = getLoraManagerIconImg();
     stack.appendChild(lmBadge);
 
-    // 2. Base Model Badge (Middle, if available)
     if (baseModel) {
         const baseBadge = document.createElement("div");
         baseBadge.className = "acThumbBadge acThumbBadgeBase";
@@ -582,7 +564,6 @@ export function createThumbBadgeStack({ baseModel, civitaiUrl, hfUrl, isLMActive
         stack.appendChild(baseBadge);
     }
 
-    // 3. External Link Badge (Bottom, if available)
     const rawUrl = civitaiUrl || hfUrl || "";
     const extMeta = getExternalLinkMeta(rawUrl);
     if (extMeta) {
@@ -604,7 +585,6 @@ export function createThumbBadgeStack({ baseModel, civitaiUrl, hfUrl, isLMActive
 export function updateThumbBadgeStack(stack, { baseModel, civitaiUrl, hfUrl }) {
     if (!stack) return;
 
-    // Check if base badge already exists
     let baseBadge = stack.querySelector(".acThumbBadgeBase");
     if (!baseBadge && baseModel) {
         baseBadge = document.createElement("div");
@@ -619,7 +599,6 @@ export function updateThumbBadgeStack(stack, { baseModel, civitaiUrl, hfUrl }) {
         }
     }
 
-    // Check if ext badge already exists
     let extBadge = stack.querySelector(".acThumbBadgeExt");
     const rawUrl = civitaiUrl || hfUrl || "";
     const extMeta = getExternalLinkMeta(rawUrl);
@@ -676,20 +655,17 @@ export class TagCompleteEngine {
         this.domList = null;
         this.domContainer = null;
 
-        // Keyboard navigation hover lock state
         this.ignoreMouseHover = false;
         this.currentMouseX = -1;
         this.currentMouseY = -1;
         this.lockAnchorX = -1;
         this.lockAnchorY = -1;
 
-        // Key repeat suppression state
         this.isKeyRepeating = false;
         this.hasPendingInput = false;
         this.searchPendingRaf = null;
         this.pendingSearchTarget = null;
 
-        // Floating thumbnail preview cards
         this.loraPreviewCard = null;
         this.previewCard = null;
         this.previewImg = null;
@@ -715,7 +691,6 @@ export class TagCompleteEngine {
             } catch (_) {}
         });
 
-        // Sync user usage and settings with backend user_data.json
         this.syncUserUsageAndSettingsWithBackend();
 
         this.createDOM();
@@ -733,7 +708,6 @@ export class TagCompleteEngine {
             const serverSettings = serverData.settings || {};
             const serverUsage = serverData.tag_usage || {};
 
-            // 1. Settings reconciliation (Auto-seed on first launch, reconcile on subsequent runs)
             const currentLocalSettings = {
                 "Enabled": settingValues.enabled,
                 "KeyAcceptTab": settingValues.keyAcceptTab,
@@ -779,7 +753,6 @@ export class TagCompleteEngine {
             const serverHasSettings = serverSettings && Object.keys(serverSettings).length > 0;
 
             if (!serverHasSettings) {
-                // Seed default local settings to backend on initial startup
                 fetch("/autocomplete-plus-plus/user-data", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -790,7 +763,7 @@ export class TagCompleteEngine {
                     })
                 }).catch(() => {});
             } else {
-                // Server already has settings: Server is source of truth for differing keys
+                // Server settings take precedence when already populated
                 const missingSettingsToUpload = {};
                 for (const [k, v] of Object.entries(currentLocalSettings)) {
                     if (serverSettings[k] === undefined && v !== undefined) {
@@ -830,7 +803,6 @@ export class TagCompleteEngine {
                 }
             }
 
-            // 2. Tag usage synchronization
             const localUsage = this.userUsageMap || {};
             const localKeys = Object.keys(localUsage);
             const serverKeys = Object.keys(serverUsage);
@@ -841,12 +813,10 @@ export class TagCompleteEngine {
                                   (serverCount >= 10 && localCount < Math.max(3, Math.floor(serverCount * 0.2)));
 
             if (isDisasterLoss) {
-                // Restore server data if local usage data is missing or empty
                 this.userUsageMap = { ...serverUsage };
                 this.saveUserUsage();
                 logDebug(`[Autocomplete++] Restored user tag usage from user_data.json (${serverCount} tags).`);
             } else {
-                // Merge local and server entries, keeping max count and latest lastUsed
                 let hasMergedChanges = false;
                 const merged = { ...serverUsage };
 
@@ -877,7 +847,6 @@ export class TagCompleteEngine {
                 this.userUsageMap = merged;
                 this.saveUserUsage();
 
-                // If local had new / updated data, persist merged back to server JSON once at startup
                 if (hasMergedChanges || localCount > serverCount || (serverCount === 0 && localCount > 0)) {
                     fetch("/autocomplete-plus-plus/user-data", {
                         method: "POST",
@@ -929,12 +898,12 @@ export class TagCompleteEngine {
             lastUsed = entry.lastUsed;
         }
 
-        // Apply Time Decay / Max Age Check (0 = Never expire)
+        // Expire unused favor entries after favorMaxAge days (0 = never expire)
         const maxAgeDays = settingValues.favorMaxAge !== undefined ? settingValues.favorMaxAge : 30;
         if (maxAgeDays > 0 && lastUsed) {
             const maxAgeMs = maxAgeDays * 24 * 60 * 60 * 1000;
             if (Date.now() - lastUsed > maxAgeMs) {
-                return 0; // Expired by time decay
+                return 0;
             }
         }
 
@@ -952,7 +921,7 @@ export class TagCompleteEngine {
             lastUsed: Date.now()
         };
 
-        // Dynamic safety cap: settingValues.favorMaxTags (10,000 - 50,000) with LRU pruning
+        // Prune least-recently-used entries when exceeding favorMaxTags
         const maxCap = settingValues.favorMaxTags || 10000;
         const triggerThreshold = maxCap + Math.min(2000, Math.floor(maxCap * 0.1));
         const keys = Object.keys(this.userUsageMap);
@@ -976,13 +945,11 @@ export class TagCompleteEngine {
         this.domContainer.className = "autocompleteParent";
         this.domContainer.id = "tagcomplete-popup-container";
 
-        // Restore persisted width from localStorage onto the outer container
         const savedWidth = localStorage.getItem("comfyui-tagcomplete-width");
         if (savedWidth) {
             this.domContainer.style.width = savedWidth;
         }
 
-        // Observe resize on outer container to persist user-adjusted width
         if (window.ResizeObserver) {
             const ro = new ResizeObserver((entries) => {
                 for (const entry of entries) {
@@ -1004,7 +971,7 @@ export class TagCompleteEngine {
         this.domContainer.appendChild(this.domRoot);
         document.body.appendChild(this.domContainer);
 
-        // Global pointer delta & click tracker to release keyboard navigation lock upon intentional mouse motion (>= 4px from anchor) or clicks
+        // Release keyboard hover lock after >= 4px pointer movement or click
         window.addEventListener("mousemove", (e) => {
             this.checkMouseUnlock(e.clientX, e.clientY);
         }, { passive: true });
@@ -1015,7 +982,6 @@ export class TagCompleteEngine {
             this.currentMouseY = e.clientY;
         }, { passive: true });
 
-        // 1. Create regular floating preview card (for LoRA / Embeddings single thumbnail)
         this.loraPreviewCard = document.createElement("div");
         this.loraPreviewCard.className = "acPreviewCard";
         this.loraPreviewCard.id = "tagcomplete-preview-card";
@@ -1030,7 +996,7 @@ export class TagCompleteEngine {
         this.loraPreviewCard.appendChild(this.previewTitle);
 
         document.body.appendChild(this.loraPreviewCard);
-        this.previewCard = this.loraPreviewCard; // alias for backwards compatibility
+        this.previewCard = this.loraPreviewCard;
 
         if (window.ResizeObserver) {
             const cardRo = new ResizeObserver(() => {
@@ -1041,25 +1007,22 @@ export class TagCompleteEngine {
             cardRo.observe(this.loraPreviewCard);
         }
 
-        // 2. Create dedicated floating multi-model preview card (for Trigger Words)
         this.triggerPreviewCard = document.createElement("div");
         this.triggerPreviewCard.className = "acTriggerPreviewCard";
         this.triggerPreviewCard.id = "tagcomplete-trigger-preview-card";
         document.body.appendChild(this.triggerPreviewCard);
 
-        // 3. Create independent floating compound prompt sets card (appears above preview card)
         this.compoundContainer = document.createElement("div");
         this.compoundContainer.className = "acCompoundFloatingContainer";
         this.compoundContainer.id = "tagcomplete-compound-card";
         document.body.appendChild(this.compoundContainer);
 
-        // Create Multi-LoRA Info Popover Dialog with downward pointer
         this.infoPopover = document.createElement("div");
         this.infoPopover.className = "acInfoPopover";
         this.infoPopover.id = "tagcomplete-info-popover";
         document.body.appendChild(this.infoPopover);
 
-        // Prevent pointer and mouse events inside popup containers from propagating to outer modals / backdrop dismissal listeners
+        // Stop pointer/wheel events from bubbling to outer modal/backdrop handlers
         const popupContainers = [
             this.domContainer,
             this.loraPreviewCard,
@@ -1086,7 +1049,6 @@ export class TagCompleteEngine {
             this.loadAllData();
         });
 
-        // Hide info popover when scrolling dropdown list or wheeling
         if (this.domRoot) {
             this.domRoot.addEventListener("scroll", () => this.hideInfoPopover(), { passive: true });
         }
@@ -1112,7 +1074,6 @@ export class TagCompleteEngine {
             });
         }
 
-        // Hide popup on click outside
         document.addEventListener("mousedown", (e) => {
             if (
                 this.isVisible &&
@@ -1165,7 +1126,6 @@ export class TagCompleteEngine {
         this.currentLoadedTranslationFile = effDicts.translationFile;
         this.currentLoadedOldFormat = useOldFormat;
 
-        // 0. Build dynamic index of all active loaded dictionaries
         this.loadedDictionaries = buildLoadedDictionaryIndex(effDicts.tagFile, effDicts.extraFiles);
 
         this.translations.clear();
@@ -1196,7 +1156,6 @@ export class TagCompleteEngine {
             };
         };
 
-        // 1. Load Main Tags
         if (effDicts.tagFile && effDicts.tagFile !== "None") {
             const mainLabel = formatSourceLabel(effDicts.tagFile);
             const mainFileLower = effDicts.tagFile.toLowerCase();
@@ -1207,7 +1166,6 @@ export class TagCompleteEngine {
             this.mainTags = [];
         }
 
-        // 2. Load Extra Tag Files (supports comma-separated list of files)
         this.extraTags = [];
         if (effDicts.extraFiles && effDicts.extraFiles.trim()) {
             const extraFileNames = effDicts.extraFiles
@@ -1224,7 +1182,7 @@ export class TagCompleteEngine {
                     const tagObj = buildTagEntry(row, extraFileLower, extraLabel, extraIsE621);
                     this.extraTags.push(tagObj);
 
-                    // If extra file has 5th column translation, map it directly
+                    // Optional 5th column in extra tag CSV provides inline translation
                     if (row[4]) {
                         this.translations.set(tagObj.nameLower, row[4]);
                         this.translationsLower.set(tagObj.nameLower, row[4].toLowerCase().trim());
@@ -1233,7 +1191,7 @@ export class TagCompleteEngine {
             }
         }
 
-        // 3. Load Translation File (overrides extra file 5th-column translations on overlap)
+        // Dedicated translation file overrides extra-file 5th-column translations
         if (effDicts.translationFile && effDicts.translationFile !== "None") {
             const rawTrans = await this.loadCSVFile(effDicts.translationFile);
             rawTrans.forEach(row => {
@@ -1251,7 +1209,6 @@ export class TagCompleteEngine {
             });
         }
 
-        // 4. Load Models & Wildcards
         try {
             const [loras, embeddings, wildcards] = await Promise.all([
                 fetch("/autocomplete-plus-plus/models/loras").then(r => r.json()).catch(() => []),
@@ -1392,7 +1349,6 @@ export class TagCompleteEngine {
             }
         });
 
-        // Natural A-Z alphabetical sorting with subdirectories first
         items.sort((a, b) => {
             if (a.type !== b.type) {
                 if (a.type === "wildcard_dir") return -1;
@@ -1427,7 +1383,6 @@ export class TagCompleteEngine {
             }
         }
 
-        // 1. Check if cursor is inside __...__
         let wcStart = -1;
         let i = cursor;
         while (i >= 2) {
@@ -1461,7 +1416,6 @@ export class TagCompleteEngine {
             }
         }
 
-        // 2. Determine if cursor is inside an open Dynamic Prompt { ... } container
         let insideChoiceContainer = false;
         let depthBrace = 0;
         for (let k = cursor - 1; k >= 0; k--) {
@@ -1486,7 +1440,6 @@ export class TagCompleteEngine {
             }
         }
 
-        // 3. Backward scan for tagword start
         let start = cursor;
         while (start > 0) {
             const c = text[start - 1];
@@ -1532,7 +1485,7 @@ export class TagCompleteEngine {
         if (fmtSettings.animaArtistMode === "Enabled") return true;
         if (fmtSettings.animaArtistMode === "Disabled") return false;
 
-        // "Auto" mode: Traverse current canvas node graph
+        // Auto mode: detect modular diffusion workflow (UNET + VAE + CLIP loaders)
         if (typeof window === "undefined" || !window.app || !window.app.graph || !Array.isArray(window.app.graph._nodes)) {
             return false;
         }
@@ -1542,7 +1495,7 @@ export class TagCompleteEngine {
         let hasClipLoader = false;
 
         for (const node of window.app.graph._nodes) {
-            if (!node || node.mode === 2) continue; // Skip muted/disabled nodes
+            if (!node || node.mode === 2) continue;
             const typeLower = (node.type || "").toLowerCase();
 
             if (typeLower.includes("unetloader") || typeLower.includes("diffusionloader") || (node.widgets && node.widgets.some(w => w.name === "unet_name"))) {
@@ -1566,7 +1519,6 @@ export class TagCompleteEngine {
         const qLower = query.toLowerCase();
         let candidates = [];
 
-        // 0.7. Anima Model Artist Search Mode (@...)
         if (qLower.startsWith("@") && this.isAnimaWorkflowActive()) {
             const rawSub = query.substring(1);
             const subClean = rawSub.replace(/ /g, "_").replace(/\\/g, "").trim().toLowerCase();
@@ -1602,10 +1554,6 @@ export class TagCompleteEngine {
             };
 
             if (subClean === "") {
-                // User typed solely "@":
-                // 1. Regular non-artist entries whose name literally starts with "@" (sorted A-Z)
-                // 2. Regular non-artist entries whose name literally contains "@" (sorted A-Z)
-                // 3. Artist tags (category: 1), displayed as @artist_name, sorted by count descending
                 const literalAtHead = [];
                 const literalAtContains = [];
                 const allArtistTags = [];
@@ -1639,11 +1587,9 @@ export class TagCompleteEngine {
                 collectTags(this.mainTags);
                 collectTags(this.extraTags);
 
-                // Sort literal @ items A-Z
                 literalAtHead.sort((a, b) => a.name.localeCompare(b.name));
                 literalAtContains.sort((a, b) => a.name.localeCompare(b.name));
 
-                // Sort Artist tags by count descending
                 allArtistTags.sort((a, b) => (b.count || 0) - (a.count || 0));
 
                 const maxLimit = settingValues.maxSuggestions || 15;
@@ -1654,8 +1600,6 @@ export class TagCompleteEngine {
                     ...allArtistTags.map(t => formatItem(t, true))
                 ].slice(0, maxLimit);
             } else {
-                // User typed "@" followed by query string (e.g. "@wada" or "@c"):
-                // Supports primary tag, aliases, and translations
                 const prefixArtists = [];
                 const containsArtists = [];
                 const prefixOthers = [];
@@ -1677,14 +1621,12 @@ export class TagCompleteEngine {
 
                         if (t.category === 1) {
                             let matched = false;
-                            // 1. Primary Name & Translation Prefix Match
                             if (cleanTagNameLower.startsWith(subClean) || (cleanTrans && cleanTrans.startsWith(rawKeyword))) {
                                 seen.add(nameLower);
                                 prefixArtists.push({ tag: t, alias: null });
                                 matched = true;
                             }
 
-                            // 2. Alias Prefix Match
                             if (!matched && t.aliasesMeta) {
                                 for (let j = 0; j < t.aliasesMeta.length; j++) {
                                     const al = t.aliasesMeta[j];
@@ -1698,7 +1640,6 @@ export class TagCompleteEngine {
                                 }
                             }
 
-                            // 3. Primary Name Word Boundary & Contains Match
                             if (!matched) {
                                 if (cleanTagNameLower.includes(subClean) || (cleanTrans && cleanTrans.includes(rawKeyword))) {
                                     seen.add(nameLower);
@@ -1707,7 +1648,6 @@ export class TagCompleteEngine {
                                 }
                             }
 
-                            // 4. Alias Contains Match
                             if (!matched && t.aliasesMeta) {
                                 for (let j = 0; j < t.aliasesMeta.length; j++) {
                                     const al = t.aliasesMeta[j];
@@ -1735,11 +1675,9 @@ export class TagCompleteEngine {
                 collectSubQuery(this.mainTags);
                 collectSubQuery(this.extraTags);
 
-                // Sort artist groups by count descending, with A-Z fallback
                 prefixArtists.sort((a, b) => (b.tag.count || 0) !== (a.tag.count || 0) ? (b.tag.count || 0) - (a.tag.count || 0) : a.tag.name.localeCompare(b.tag.name));
                 containsArtists.sort((a, b) => (b.tag.count || 0) !== (a.tag.count || 0) ? (b.tag.count || 0) - (a.tag.count || 0) : a.tag.name.localeCompare(b.tag.name));
 
-                // Non-artist groups maintain standard A-Z order
                 prefixOthers.sort((a, b) => a.tag.name.localeCompare(b.tag.name));
                 containsOthers.sort((a, b) => a.tag.name.localeCompare(b.tag.name));
 
@@ -1756,11 +1694,9 @@ export class TagCompleteEngine {
 
         const intSettings = getEffectiveIntegrationsSettings();
 
-        // 1. Explicit LoRA Search Mode (<lora:name)
         if (qLower.startsWith("<lora:") && intSettings.enableModels) {
             const sub = qLower.substring(6).split(":")[0].trim().toLowerCase();
 
-            // Track activation session: sync with LM settings with 500ms timeout
             if (!this.isInsideLoraPrefixSession || (Date.now() - getLastLMSettingsFetchTime() > 5000)) {
                 this.isInsideLoraPrefixSession = true;
                 if (isLoraManagerAvailable() && (intSettings.loraPathMode === "Auto" || !intSettings.loraPathMode)) {
@@ -1773,10 +1709,8 @@ export class TagCompleteEngine {
             const forceFullPath = loraPathMode === "Full Path" || (loraPathMode === "Auto" && isLoraManagerAvailable() && isLMSyntaxFull);
             const forceFilenameOnly = loraPathMode === "Filename Only";
 
-            // Pinned immediate subfolders at current navigation path (A-Z)
             const folderItems = getLoraFolderSuggestions(this.loraSubfolders, sub);
 
-            // Unified scoring, A-Z full-path sorting and Favor ranking using pre-sorted loraIndex
             const favorThreshold = settingValues.favorMinCount !== undefined ? settingValues.favorMinCount : 5;
             const maxLimit = settingValues.maxSuggestions || 15;
             const useFreqSort = !!settingValues.frequencySort;
@@ -1831,7 +1765,6 @@ export class TagCompleteEngine {
                 }
             }
 
-            // 1. Sort Favor pool by score descending, then usage count
             favorPool.sort((a, b) => (b.score !== a.score ? b.score - a.score : b.userUsageCount - a.userUsageCount));
             const topFavors = favorPool.slice(0, 3);
             let rank = 1;
@@ -1841,7 +1774,6 @@ export class TagCompleteEngine {
                 normalPool.push(...favorPool.slice(3));
             }
 
-            // 2. Sort normal pool: score descending, then precomputed natural A-Z orderIdx
             if (sub || favorPool.length > 3) {
                 normalPool.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.orderIdx - b.orderIdx));
             }
@@ -1851,7 +1783,6 @@ export class TagCompleteEngine {
             this.isInsideLoraPrefixSession = false;
         }
 
-        // 2. Explicit Embedding Search Mode (embedding:name or emb:name)
         if ((qLower.startsWith("embedding:") || qLower.startsWith("emb:")) && intSettings.enableModels) {
             const sub = (qLower.startsWith("embedding:") ? qLower.substring(10) : qLower.substring(4)).split(":")[0].trim().toLowerCase();
 
@@ -1874,7 +1805,6 @@ export class TagCompleteEngine {
                 };
             });
 
-            // Unified scoring, A-Z full-path sorting and Favor ranking for Embeddings
             const favorThreshold = settingValues.favorMinCount !== undefined ? settingValues.favorMinCount : 5;
             const favorPool = [];
             const normalPool = [];
@@ -1898,7 +1828,6 @@ export class TagCompleteEngine {
                 }
             });
 
-            // 1. Sort Favor pool by score descending, then usage count
             favorPool.sort((a, b) => (b.score !== a.score ? b.score - a.score : b.userUsageCount - a.userUsageCount));
             const topFavors = favorPool.slice(0, 3);
             let rank = 1;
@@ -1908,7 +1837,6 @@ export class TagCompleteEngine {
                 normalPool.push(...favorPool.slice(3));
             }
 
-            // 2. Sort normal pool: default to score descending, then strict A-Z by full relative path
             normalPool.sort((a, b) => {
                 if (b.score !== a.score) return b.score - a.score;
                 const pathA = (a.rawPath || a.cleanName || "").toLowerCase();
@@ -1920,7 +1848,6 @@ export class TagCompleteEngine {
             return topFavors.concat(normalPool.slice(0, maxLimit)).slice(0, maxLimit);
         }
 
-        // 2.5. Explicit LoRA Trigger Word Search Mode (<trigger:...)
         if (isExplicitTriggerMode(query) && intSettings.loraManagerMode !== "Disabled" && isLoraManagerAvailable()) {
             const currentEditingText = this.target ? this.target.value : "";
             const activeLoras = getActiveWorkflowLoras(currentEditingText);
@@ -1980,17 +1907,14 @@ export class TagCompleteEngine {
                 }
             }
 
-            // For explicit trigger mode (<trigger:), bypass standard maxSuggestions setting 
-            // so users can see all loaded LoRA trigger words, with a safety hard ceiling of 300
+            // Explicit <trigger: mode bypasses maxSuggestions (hard cap 300) to list all active LoRA triggers
             const TRIGGER_HARD_LIMIT = 300;
             return triggerCandidates.slice(0, TRIGGER_HARD_LIMIT);
         } else {
             this.isInsideTriggerPrefixSession = false;
         }
 
-        // 3. Wildcard Trigger & Directory Hierarchy
         if (query.startsWith("_")) {
-            // Case A: Single "_" or double "__" without path -> Show root items
             if (query === "_" || query === "__") {
                 const rootItems = this.getWildcardFolderItems("", "");
                 if (rootItems.length > 0) {
@@ -1998,10 +1922,8 @@ export class TagCompleteEngine {
                 }
             }
 
-            // Clean query inner text (strip leading "__" and optional trailing "__")
             const inner = query.replace(/^__/, "").replace(/__$/, "");
 
-            // Check if inner corresponds to a wildcard file path with a slash (e.g. `samples/jewel/` or `samples/jewel/d`)
             let matchedWildcardFile = null;
             let fileSubQuery = "";
 
@@ -2014,7 +1936,6 @@ export class TagCompleteEngine {
             }
 
             if (matchedWildcardFile) {
-                // Candidate 1: Standard finished wildcard syntax (__path/file__)
                 candidates.push({
                     text: `__${matchedWildcardFile}__`,
                     display: `__${matchedWildcardFile}__`,
@@ -2025,7 +1946,6 @@ export class TagCompleteEngine {
                     wildcardPath: matchedWildcardFile
                 });
 
-                // Candidates 2+: Words inside the wildcard file filtered by subquery
                 const lines = await this.fetchWildcardLines(matchedWildcardFile);
                 lines.forEach(line => {
                     if (!fileSubQuery || line.toLowerCase().includes(fileSubQuery)) {
@@ -2043,7 +1963,6 @@ export class TagCompleteEngine {
                 return candidates.slice(0, settingValues.maxSuggestions);
             }
 
-            // Case C: Searching directories / files under current path
             if (query.startsWith("__")) {
                 const lastSlash = inner.lastIndexOf("/");
                 if (lastSlash !== -1) {
@@ -2063,7 +1982,6 @@ export class TagCompleteEngine {
             }
         }
 
-        // 4. Multi-Tier Slash Filter (Dictionary & Category Scopes)
         let activeDictFilter = null;
         let activeCatFilter = null;
         let isSlashMode = false;
@@ -2077,7 +1995,6 @@ export class TagCompleteEngine {
             const firstToken = (spaceIndex !== -1 ? fullTrimmed.substring(0, spaceIndex) : fullTrimmed).toLowerCase();
             const afterFirst = (spaceIndex !== -1 ? fullTrimmed.substring(spaceIndex + 1) : "");
 
-            // 1. Check if firstToken matches any loaded Dictionary (Exact match)
             const matchedDict = this.loadedDictionaries.find(d =>
                 d.normalizedKeys.includes(firstToken) ||
                 d.slug.toLowerCase() === firstToken ||
@@ -2102,11 +2019,9 @@ export class TagCompleteEngine {
                         searchKeyword = secondTrimmed.toLowerCase();
                     }
                 } else {
-                    // Exact dictionary token reached without additional query (e.g. "/danbooru" or "/danbooru ")
                     searchKeyword = "";
                 }
             } else {
-                // 2. Check if firstToken is an exact Category (e.g. "/general" or "/artist" or "/general 1girl")
                 slashCategoryList = getActiveCategories(null, this.loadedDictionaries);
                 const matchedCat = slashCategoryList.find(c => c.name === firstToken || c.alias.includes(firstToken));
 
@@ -2114,13 +2029,11 @@ export class TagCompleteEngine {
                     activeCatFilter = matchedCat;
                     searchKeyword = afterFirst.toLowerCase();
                 } else {
-                    // 3. Prefix matching in-progress (e.g. "/dan" or "/art" or "/")
                     searchKeyword = (fullTrimmed || "/").toLowerCase();
                 }
             }
         }
 
-        // 5. Standard Tag, Alias, and Translation Search (Filtered if dictionary or category filter active)
         const normalizedQuery = searchKeyword.replace(/ /g, "_").replace(/\\/g, "").trim().toLowerCase();
         const rawKeyword = searchKeyword.trim().toLowerCase();
         const isFilterModeOnly = isSlashMode && (activeDictFilter || activeCatFilter) && !normalizedQuery;
@@ -2139,12 +2052,10 @@ export class TagCompleteEngine {
             const tagNameLower = tagItem.nameLower !== undefined ? tagItem.nameLower : tagName.toLowerCase();
             if (seen.has(tagNameLower)) return;
 
-            // Apply dictionary filter if active
             if (activeDictFilenameLower && tagItem.sourceFile !== activeDictFilenameLower) {
                 return;
             }
 
-            // Apply category filter if active
             if (activeCatFilter) {
                 const tagSourceIsE621 = tagItem.isE621 !== undefined ? tagItem.isE621 : (tagItem.sourceFile || "").includes("e621");
 
@@ -2177,19 +2088,17 @@ export class TagCompleteEngine {
                 tier = 1;
                 score = tagItem.count || 0;
             } else if (normalizedQuery.length > 0) {
-                // 1. Primary Tag & Translation Exact Match (Tier 1)
                 if (cleanTagNameLower === normalizedQuery || (cleanTrans && cleanTrans === rawKeyword)) {
                     tier = 1;
                 }
 
-                // 2. Primary Tag & Translation Prefix (Head) Match (Tier 2 - StartsWith)
                 if (!tier) {
                     if (cleanTagNameLower.startsWith(normalizedQuery) || (cleanTrans && cleanTrans.startsWith(rawKeyword))) {
                         tier = 2;
                     }
                 }
 
-                // 3. Alias Exact Match (Tier 3 - Placed below Primary Head/Prefix matches, Translation unaffected)
+                // Alias exact match ranks below primary prefix match
                 if (!tier && tagItem.aliasesMeta) {
                     for (let j = 0; j < tagItem.aliasesMeta.length; j++) {
                         const al = tagItem.aliasesMeta[j];
@@ -2203,7 +2112,6 @@ export class TagCompleteEngine {
                     }
                 }
 
-                // 4. Primary Tag Word Boundary Match (Tier 4 - e.g. `_query` or `-query` or `(query` in name)
                 if (!tier && !isSingleChar) {
                     if (cleanTagNameLower.includes(underQuery) ||
                         cleanTagNameLower.includes(dashQuery) ||
@@ -2212,7 +2120,6 @@ export class TagCompleteEngine {
                     }
                 }
 
-                // 5. Alias Prefix & Word Boundary Match (Tier 5 - Head/Prefix always active; Word boundary active for length >= 2)
                 if (!tier && tagItem.aliasesMeta) {
                     for (let j = 0; j < tagItem.aliasesMeta.length; j++) {
                         const al = tagItem.aliasesMeta[j];
@@ -2232,14 +2139,12 @@ export class TagCompleteEngine {
                     }
                 }
 
-                // 6. Primary Tag & Translation Substring Fuzzy Match (Tier 6 - Contains, active for length >= 2)
                 if (!tier && !isSingleChar) {
                     if (cleanTagNameLower.includes(normalizedQuery) || (cleanTrans && cleanTrans.includes(rawKeyword))) {
                         tier = 6;
                     }
                 }
 
-                // 7. Alias Substring Fuzzy Match (Tier 7 - Contains, active for length >= 2)
                 if (!tier && !isSingleChar && tagItem.aliasesMeta) {
                     for (let j = 0; j < tagItem.aliasesMeta.length; j++) {
                         const al = tagItem.aliasesMeta[j];
@@ -2268,7 +2173,6 @@ export class TagCompleteEngine {
                     displayText = `${tagName} [${tagTrans}]`;
                 }
 
-                // Score Calculation
                 const userUsage = this.getTagUsage(tagName);
                 const isFav = settingValues.frequencySort && userUsage >= favorThreshold;
 
@@ -2284,7 +2188,7 @@ export class TagCompleteEngine {
                     else if (tier === 6) tierBase = 500000;
                     else if (tier === 7) tierBase = 150000;
 
-                    // Main Dictionary Priority Bonus (ensures main dictionary ranks higher within every tier)
+                    // Prefer main dictionary within the same match tier
                     const mainDictBonus = isMainDict ? 100000 : 0;
                     let usageBonus = 0;
                     if (isFav) {
@@ -2294,7 +2198,7 @@ export class TagCompleteEngine {
 
                     const isArtistTag = tagItem.category === 1 || (activeCatFilter && activeCatFilter.name === "artist");
 
-                    // Dynamic weights based on input length: count dominates on short input, brevity activates on longer input
+                    // Short queries weight post count higher; longer queries add brevity bonus
                     const queryLen = normalizedQuery.length || 1;
                     const countWeight = Math.max(1.0, 2.0 - 0.5 * (queryLen - 1));
                     const brevityWeight = Math.min(1.0, 0.25 * queryLen);
@@ -2367,7 +2271,6 @@ export class TagCompleteEngine {
             finalCandidates = candidates.slice(0, maxLimit);
         }
 
-        // Check for active workflow LoRA trigger words when LoRA Manager integration is enabled
         let loadedTriggerMap = null;
         if (intSettings.loraManagerMode !== "Disabled" && isLoraManagerAvailable() && normalizedQuery.length > 0 && !isSlashMode) {
             try {
@@ -2412,7 +2315,7 @@ export class TagCompleteEngine {
 
                         if (triggerCandidates.length > 0) {
                             triggerCandidates.sort((a, b) => b.score - a.score);
-                            // Coexistence Rule: Limit to top 3 trigger words to avoid flooding normal dictionary tags
+                            // Cap inline trigger words to top 3 in regular tag searches
                             const topTriggers = triggerCandidates.slice(0, 3);
                             finalCandidates = topTriggers.concat(finalCandidates).slice(0, maxLimit);
                         }
@@ -2423,15 +2326,11 @@ export class TagCompleteEngine {
             }
         }
 
-        // Prepend Shortcuts when typing slash commands:
         if (isSlashMode) {
             const prefixItems = [];
             const rawInner = query.substring(1).trim().toLowerCase();
 
             if (!activeDictFilter && !activeCatFilter) {
-                // Case A: At root slash or partial prefix (e.g. "/", "/dan", "/art")
-                
-                // 1. Matching Dictionaries:
                 for (const d of this.loadedDictionaries) {
                     const dictMatches = !rawInner ||
                         d.prefix.toLowerCase().startsWith(qLower) ||
@@ -2439,7 +2338,6 @@ export class TagCompleteEngine {
                         d.normalizedKeys.some(k => `/${k}`.startsWith(qLower));
 
                     if (dictMatches) {
-                        // 1a. Add the dictionary prefix itself (e.g. "/danbooru ")
                         prefixItems.push({
                             text: d.prefix,
                             display: d.prefix,
@@ -2448,7 +2346,6 @@ export class TagCompleteEngine {
                             sourceLabel: "Dictionary"
                         });
 
-                        // If user is typing this dictionary prefix, expand subcategories
                         if (rawInner) {
                             const subCats = getActiveCategories(d, this.loadedDictionaries);
                             for (const sc of subCats) {
@@ -2466,7 +2363,6 @@ export class TagCompleteEngine {
                     }
                 }
 
-                // 2. Matching Global Categories (e.g. "/general ", "/artist "):
                 const catList = slashCategoryList || getActiveCategories(null, this.loadedDictionaries);
                 for (const sc of catList) {
                     if (
@@ -2487,7 +2383,6 @@ export class TagCompleteEngine {
                     }
                 }
             } else if (activeDictFilter && !activeCatFilter) {
-                // Case B: Dictionary is active (e.g. "/danbooru" or "/danbooru " or "/danbooru art")
                 const dictCats = slashCategoryList || getActiveCategories(activeDictFilter, this.loadedDictionaries);
                 
                 for (const sc of dictCats) {
@@ -2516,7 +2411,7 @@ export class TagCompleteEngine {
             }
         }
 
-        // Check active workflow LoRA trigger availability only when "<" needs to decide whether to show "<trigger:"
+        // Query active triggers on bare "<" only to decide whether to show "<trigger:"
         let hasActiveTriggers = false;
         if (query === "<" && intSettings.loraManagerMode !== "Disabled" && isLoraManagerAvailable()) {
             try {
@@ -2535,7 +2430,6 @@ export class TagCompleteEngine {
             } catch (_) {}
         }
 
-        // Prepend "<trigger:" shortcut if user is typing <t, <tr, <tri, <trig, <trigger, OR if user typed "<" and active triggers exist
         const showTriggerShortcut = isTriggerPrefix(query) && (query !== "<" || hasActiveTriggers) && intSettings.loraManagerMode !== "Disabled" && isLoraManagerAvailable();
 
         if (showTriggerShortcut) {
@@ -2549,7 +2443,6 @@ export class TagCompleteEngine {
             });
         }
 
-        // Prepend "<lora:" shortcut at index 0 (placed above <trigger:) if query matches LoRA prefix
         if (isLoraPrefix(query) && intSettings.enableModels) {
             finalCandidates.unshift({
                 text: "<lora:",
@@ -2561,7 +2454,6 @@ export class TagCompleteEngine {
             });
         }
 
-        // Prepend "embedding:" shortcut at index 0 if user typed "em..."
         if (isEmbeddingTrigger(query) && intSettings.enableModels) {
             finalCandidates.unshift({
                 text: "embedding:",
@@ -2594,7 +2486,6 @@ export class TagCompleteEngine {
             const flexDiv = document.createElement("div");
             flexDiv.className = "resultsFlexContainer";
 
-            // Left container: Wiki button / spacer + Tag name / translation
             const leftDiv = document.createElement("div");
             leftDiv.className = "acItemLeft";
 
@@ -2613,7 +2504,6 @@ export class TagCompleteEngine {
                 catClass = `ac-cat-${catName}`;
             }
 
-            // 1. Wiki Button or Info Button or Alignment Placeholder
             if (!isSpecialType) {
                 const sourceFileLower = (item.sourceFile || "").toLowerCase();
                 const isDanbooru = sourceFileLower.includes("danbooru");
@@ -2686,14 +2576,13 @@ export class TagCompleteEngine {
                 }
             }
 
-            // 2. Tag Item Text
             const textDiv = document.createElement("div");
             textDiv.className = `acListItem ${catClass}`;
 
             let htmlContent = escapeHTML(item.display);
             if (this.currentTagword && item.type !== "embedding_prefix" && item.type !== "lora_prefix" && item.type !== "category_prefix" && item.type !== "dict_prefix") {
                 if (item.type === "lora_dir") {
-                    // For folder items: only highlight the matched folder query within the folder name, never the <lora: prefix
+                    // Highlight only the matched subfolder query, never the "<lora:" prefix
                     const rawFolderSub = this.currentTagword.replace(/^<lora:/i, "").trim();
                     const lastSlash = rawFolderSub.lastIndexOf("/");
                     const folderQuery = (lastSlash !== -1 ? rawFolderSub.substring(lastSlash + 1) : rawFolderSub).trim();
@@ -2718,7 +2607,6 @@ export class TagCompleteEngine {
 
             flexDiv.appendChild(leftDiv);
 
-            // Right container: count/subfolder and origin badge
             const rightDiv = document.createElement("div");
             rightDiv.className = "acItemRight";
 
@@ -2735,7 +2623,6 @@ export class TagCompleteEngine {
                 rightDiv.appendChild(subfolderDiv);
             }
 
-            // Frequent tag badge (Favor)
             if (item.isFav) {
                 const favBadge = document.createElement("span");
                 const rankClass = item.favRank ? `ac-badge-fav-${item.favRank}` : "ac-badge-fav-1";
@@ -2745,7 +2632,6 @@ export class TagCompleteEngine {
                 rightDiv.appendChild(favBadge);
             }
 
-            // 2. Source origin badge (pinned to the right edge)
             if (item.sourceLabel) {
                 const originBadge = document.createElement("span");
                 originBadge.className = "ac-origin-badge";
@@ -2769,7 +2655,6 @@ export class TagCompleteEngine {
             flexDiv.appendChild(rightDiv);
             li.appendChild(flexDiv);
 
-            // Mouse move to select when mouse physically moves over the item
             li.addEventListener("mousemove", (e) => {
                 if (this.checkMouseUnlock(e.clientX, e.clientY)) {
                     if (this.selectedIndex !== index) {
@@ -2779,7 +2664,6 @@ export class TagCompleteEngine {
                 }
             });
 
-            // Mouse enter to select (safely ignored if under keyboard navigation lock or micro-jitter)
             li.addEventListener("mouseenter", (e) => {
                 if (this.checkMouseUnlock(e.clientX, e.clientY)) {
                     if (this.selectedIndex !== index) {
@@ -2789,7 +2673,6 @@ export class TagCompleteEngine {
                 }
             });
 
-            // Handle item selection on click
             const handleItemSelect = (e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -2812,7 +2695,7 @@ export class TagCompleteEngine {
         this.show();
         this.updateSelection();
 
-        // Lightly pre-warm LM model info for top visible LoRA candidates
+        // Pre-warm LoRA Manager metadata for top visible LoRA candidates
         const intSettings = getEffectiveIntegrationsSettings();
         if (intSettings.loraManagerMode !== "Disabled" && isLoraManagerAvailable()) {
             const topLoras = this.results.slice(0, 4).filter(r => r.type === "lora");
@@ -2846,7 +2729,7 @@ export class TagCompleteEngine {
             return true;
         }
         const distSq = (x - this.lockAnchorX) ** 2 + (y - this.lockAnchorY) ** 2;
-        if (distSq >= 16) { // 4px Euclidean distance threshold from lock anchor
+        if (distSq >= 16) { // 4px threshold from lock anchor
             this.unlockMouseHover();
             return true;
         }
@@ -2860,10 +2743,10 @@ export class TagCompleteEngine {
         if (totalRendered === 0) return;
         const R = customR || Math.max(1, Math.ceil(totalRendered / 2));
 
+        // Arrange 2-column preset cards from inner column outward (bottom-up inner, top-down outer)
         allCards.forEach((cardEl, idx) => {
-            const k = idx + 1; // 1-indexed: Card 1 is the primary author set
+            const k = idx + 1;
             if (!isFlippedRight) {
-                // Normal (Left of dropdown): Inner column is Column 2 (Right Col), Outer is Column 1 (Left Col)
                 if (k <= R) {
                     cardEl.style.gridColumn = "2";
                     cardEl.style.gridRow = `${R - k + 1}`;
@@ -2872,7 +2755,6 @@ export class TagCompleteEngine {
                     cardEl.style.gridRow = `${k - R}`;
                 }
             } else {
-                // Flipped (Right of dropdown): Inner column is Column 1 (Left Col), Outer is Column 2 (Right Col)
                 if (k <= R) {
                     cardEl.style.gridColumn = "1";
                     cardEl.style.gridRow = `${R - k + 1}`;
@@ -2904,17 +2786,14 @@ export class TagCompleteEngine {
         const spaceLeft = Math.max(0, rect.left - cardMargin - screenMargin);
         const spaceRight = Math.max(0, vvWidth - rect.right - cardMargin - screenMargin);
 
-        // Determine orientation based on user preference and available space
         const isPreferredRight = settingValues.previewPosition === "Right";
         let isFlippedRight = false;
 
         if (!isPreferredRight) {
-            // "Left" preference (Default): Stay on LEFT unless left space is less than cardWidth AND right has more space
             if (spaceLeft < cardWidth && spaceRight > spaceLeft) {
                 isFlippedRight = true;
             }
         } else {
-            // "Right" preference: Keep on right unless left has more space and right space is insufficient
             isFlippedRight = true;
             if (spaceRight < cardWidth && spaceLeft > spaceRight) {
                 isFlippedRight = false;
@@ -2924,14 +2803,11 @@ export class TagCompleteEngine {
         const baseLeft = parseFloat(this.domContainer.style.left) || (rect.left + vvLeft);
         let left;
         if (!isFlippedRight) {
-            // Left orientation: Position to the left of dropdown
             left = baseLeft - cardMargin - cardWidth;
         } else {
-            // Right orientation: Position to the right of dropdown
             left = baseLeft + rect.width + cardMargin;
         }
 
-        // Horizontal boundary clamping
         const visibleRight = vvLeft + vvWidth;
         if (left + cardWidth > visibleRight - 10) {
             left = Math.max(vvLeft + 10, visibleRight - cardWidth - 10);
@@ -2969,39 +2845,34 @@ export class TagCompleteEngine {
         const vvWidth = vv ? vv.width : window.innerWidth;
         const availHeight = vvHeight - 30;
 
-        // 1. Calculate natural width dynamically based on column count (including all 12px column paddings)
         let baseNaturalWidth = 264;
         let minFiftyPercentWidth = 140;
 
         if (numSources === 1) {
-            baseNaturalWidth = 264; // 250px column + 14px outer card padding/border = 264px
+            baseNaturalWidth = 264;
             minFiftyPercentWidth = 140;
         } else if (numSources === 2) {
-            baseNaturalWidth = 522; // 2 * 250px columns + 8px gap + 14px padding/border = 522px
-            minFiftyPercentWidth = 260; // 2 * 120px + 8px + 12px = 260px
+            baseNaturalWidth = 522;
+            minFiftyPercentWidth = 260;
         } else if (numSources === 3) {
-            baseNaturalWidth = 628; // 3 * 200px columns + 16px gap + 12px padding = 628px
+            baseNaturalWidth = 628;
             minFiftyPercentWidth = 380;
         } else {
             baseNaturalWidth = Math.min(640, numSources * 180 + (numSources - 1) * 8 + 12);
             minFiftyPercentWidth = Math.min(640, numSources * 110 + (numSources - 1) * 8 + 12);
         }
 
-        // 2. Measure available space on left vs right of the dropdown candidate list (preserving 10px screen edge margin)
         const spaceLeft = Math.max(0, rect.left - cardMargin - screenMargin);
         const spaceRight = Math.max(0, vvWidth - rect.right - cardMargin - screenMargin);
 
-        // Determine orientation: Stay on preferred side unless space is less than 50% min-width AND other side has more space
         const isTriggerPreferredRight = settingValues.previewPosition === "Right";
         let isFlippedRight = false;
 
         if (!isTriggerPreferredRight) {
-            // "Left" preference: Place on left unless insufficient space and right side has more
             if (spaceLeft < minFiftyPercentWidth && spaceRight > spaceLeft) {
                 isFlippedRight = true;
             }
         } else {
-            // "Right" preference: Place on right unless insufficient space and left side has more
             isFlippedRight = true;
             if (spaceRight < minFiftyPercentWidth && spaceLeft > spaceRight) {
                 isFlippedRight = false;
@@ -3011,7 +2882,6 @@ export class TagCompleteEngine {
         const maxAvailableWidth = isFlippedRight ? spaceRight : spaceLeft;
         let targetWidth = Math.max(minFiftyPercentWidth, Math.min(baseNaturalWidth, maxAvailableWidth));
 
-        // Apply width to triggerPreviewCard with high priority
         if (typeof this.triggerPreviewCard.style.setProperty === "function") {
             this.triggerPreviewCard.style.setProperty("width", `${targetWidth}px`, "important");
         } else {
@@ -3020,11 +2890,10 @@ export class TagCompleteEngine {
 
         let cardWidth = targetWidth;
 
-        // Calculate deterministic cardHeight based on 2:3 aspect ratio on each column
         const colOuterWidth = numSources > 1 ? (targetWidth - (numSources - 1) * 8 - 14) / numSources : (targetWidth - 14);
-        const colInnerWidth = Math.max(90, colOuterWidth - 14); // - 12px column padding - 2px borders
+        const colInnerWidth = Math.max(90, colOuterWidth - 14);
         const expectedImgHeight = colInnerWidth * 1.5;
-        let cardHeight = expectedImgHeight + 58; // + 2-line text name (25px) + 24px outer/col paddings + 5px gap + 4px borders
+        let cardHeight = expectedImgHeight + 58;
 
         const isCompoundVisible = this.compoundContainer && this.compoundContainer.style.display === "flex";
         let compoundHeight = 0;
@@ -3032,7 +2901,6 @@ export class TagCompleteEngine {
         const maxScreenBudget = vvHeight - 20;
 
         if (isCompoundVisible) {
-            // Restore compound preset entries for row expansion
             if (this.currentCompoundEntries && this.currentCompoundEntries.length > 0) {
                 const fullExpectedCards = this.currentCompoundEntries.length > 10 ? 10 : this.currentCompoundEntries.length;
                 if (this.compoundContainer.children.length !== fullExpectedCards) {
@@ -3070,19 +2938,16 @@ export class TagCompleteEngine {
                 this.compoundContainer.style.width = `${compWidth}px`;
             }
 
-            // Trigger layout reflow
             void this.compoundContainer.offsetHeight;
 
-            // Read DOM layout height
             compoundHeight = this.compoundContainer.offsetHeight || this.compoundContainer.scrollHeight || 0;
 
             let currentTotalHeight = compoundHeight + 10 + cardHeight;
 
-            // Stage 1: Prompt text compression
+            // Stage 1: compress preset text height (down to 44px / 3 lines)
             if (currentTotalHeight > maxScreenBudget) {
                 const numRows = isTwoCol ? Math.ceil(numCards / 2) : numCards;
                 const deltaH = currentTotalHeight - maxScreenBudget;
-                // Gradually compress text max-height down to minimum 44px (3 lines)
                 const targetTextHeight = Math.max(44, Math.min(100, 100 - Math.ceil(deltaH / numRows)));
                 if (typeof this.compoundContainer.style.setProperty === "function") {
                     this.compoundContainer.style.setProperty("--ac-compound-max-height", `${targetTextHeight}px`);
@@ -3096,9 +2961,9 @@ export class TagCompleteEngine {
                 currentTotalHeight = compoundHeight + 10 + cardHeight;
             }
 
-            // Stage 2: Scaling of image card and compound width
+            // Stage 2: scale preview and preset widths down to 50% floor
             if (currentTotalHeight > maxScreenBudget) {
-                const minScaleFloorWidth = minFiftyPercentWidth; // Unify with horizontal physical minimum floor
+                const minScaleFloorWidth = minFiftyPercentWidth;
                 const maxImgCardHeight = Math.max(80, maxScreenBudget - compoundHeight - 10);
                 const maxImgHeight = Math.max(30, maxImgCardHeight - 58);
                 const scaledColInnerWidth = Math.max(20, maxImgHeight / 1.5);
@@ -3133,7 +2998,7 @@ export class TagCompleteEngine {
                 compoundHeight = this.compoundContainer.offsetHeight || this.compoundContainer.scrollHeight || 0;
                 currentTotalHeight = compoundHeight + 10 + cardHeight;
 
-                // Stage 3: Dynamic row reduction
+                // Stage 3: reduce visible preset rows
                 if (this.currentCompoundEntries && this.currentCompoundEntries.length > 0 && currentTotalHeight > maxScreenBudget) {
                     let currentRows = isTwoCol ? Math.max(1, Math.ceil(this.compoundContainer.children.length / 2)) : this.compoundContainer.children.length;
                     let targetRows = currentRows;
@@ -3158,7 +3023,6 @@ export class TagCompleteEngine {
                 }
             }
         } else {
-            // Image-only mode vertical adaptation (down to 50% Floor)
             if (cardHeight > maxScreenBudget) {
                 const minScaleFloorWidth = minFiftyPercentWidth;
                 const maxImgHeight = Math.max(30, maxScreenBudget - 58);
@@ -3181,20 +3045,16 @@ export class TagCompleteEngine {
             }
         }
 
-        // Calculate horizontal positions
         let left;
         const maxSpanWidth = Math.max(cardWidth, compWidth);
         const baseLeft = parseFloat(this.domContainer.style.left) || (rect.left + vvLeft);
 
         if (!isFlippedRight) {
-            // Left orientation: Align to left side of dropdown
             left = baseLeft - cardMargin - maxSpanWidth;
         } else {
-            // Right orientation: Align to right side of dropdown
             left = baseLeft + rect.width + cardMargin;
         }
 
-        // Horizontal boundary clamping
         const visibleRight = vvLeft + vvWidth;
         if (left + maxSpanWidth > visibleRight - 10) {
             left = Math.max(vvLeft + 10, visibleRight - maxSpanWidth - 10);
@@ -3203,7 +3063,6 @@ export class TagCompleteEngine {
             left = vvLeft + 10;
         }
 
-        // Dynamically update Inverted U-Shape layout coordinates based on orientation
         if (isCompoundVisible) {
             this.updateCompoundGridFlow(isFlippedRight);
         }
@@ -3211,23 +3070,20 @@ export class TagCompleteEngine {
         let compoundLeft = left;
         let previewLeft = left;
 
-        // In left-hand layout, if compound cards are wider than preview card, align preview card flush to dropdown
+        // In left-side layout, flush-align preview card to dropdown when preset cards are wider
         if (!isFlippedRight && compWidth > cardWidth) {
             previewLeft = left + (compWidth - cardWidth);
         }
 
-        // Read layout heights after reflow
         if (isCompoundVisible) void this.compoundContainer.offsetHeight;
         void this.triggerPreviewCard.offsetHeight;
 
         const finalCompoundHeight = isCompoundVisible ? (this.compoundContainer.offsetHeight || this.compoundContainer.scrollHeight || 0) : 0;
         const finalCardHeight = this.triggerPreviewCard.offsetHeight || this.triggerPreviewCard.scrollHeight || cardHeight;
 
-        // Calculate vertical position with real-time DOM heights (10px gap between compound and preview)
         const totalHeight = isCompoundVisible ? (finalCompoundHeight + 10 + finalCardHeight) : finalCardHeight;
         let top = parseFloat(this.domContainer.style.top) || (rect.top + vvTop);
 
-        // Vertical screen boundary clamping (lift upwards so full stack remains cleanly in viewport with 10px bottom margin)
         if (top + totalHeight > vvTop + vvHeight - 10) {
             top = Math.max(vvTop + 10, vvTop + vvHeight - totalHeight - 10);
         }
@@ -3302,7 +3158,6 @@ export class TagCompleteEngine {
         const cacheKey = `${item.type}:${rawPath || cleanName}`;
         const cachedThumb = modelThumbStatusCache.get(cacheKey);
 
-        // Fast-path 1: Known to have no thumbnail -> render placeholder directly
         if (cachedThumb === "none") {
             renderLoraCard.call(this, PLACEHOLDER_IMG_URL, "image");
             return;
@@ -3321,7 +3176,7 @@ export class TagCompleteEngine {
                 return;
             }
 
-            // Pre-render Queue: Wait for media decoding and (if LM is active) model info in parallel
+            // Preload media and LoRA Manager info in parallel before rendering
             const isVideo = mediaType === "video" && imgUrl !== PLACEHOLDER_IMG_URL && imgUrl !== ERROR_404_IMG_URL;
             let preloadedVideo = null;
             const mediaLoadPromise = isVideo
@@ -3420,14 +3275,13 @@ export class TagCompleteEngine {
             });
         }
 
-        // Fast-path 2: Verified image already in cache -> render immediately (preloads and shows)
         if (cachedThumb && cachedThumb !== "none") {
             const cachedType = modelThumbMediaTypeCache.get(cacheKey) || detectMediaType(cachedThumb);
             renderLoraCard.call(this, cachedThumb, cachedType);
             return;
         }
 
-        // Cache miss: Silent background probe (avoids "no thumbnail" flashing while probe is in flight)
+        // Cache miss: probe in background to avoid flashing the placeholder
         this.hideThumbnailPreview();
 
         const typeParam = item.type === "lora" ? "loras" : "embeddings";
@@ -3451,7 +3305,6 @@ export class TagCompleteEngine {
                 }
             } catch (_) {}
 
-            // Local thumbnail not found. If LM integration is enabled, query LM once via list search
             if (isLMActive) {
                 try {
                     const lmPreviewUrl = await fetchLoraManagerPreviewUrl(rawPath, cleanName);
@@ -3467,7 +3320,6 @@ export class TagCompleteEngine {
                 } catch (_) {}
             }
 
-            // Both local and LM have no thumbnail: mark as "none" and show placeholder
             modelThumbStatusCache.set(cacheKey, "none");
             modelThumbMediaTypeCache.set(cacheKey, "none");
             if (this.isVisible && this.results[this.selectedIndex] === item) {
@@ -3485,7 +3337,7 @@ export class TagCompleteEngine {
         }
 
         const totalEntries = compoundEntries.length;
-        // In 1-row mode with 1 entry, capacity is 1. Otherwise 2-col capacity is 2 * maxRows.
+        // 1-row single-entry capacity is 1; otherwise 2-column capacity is 2 * maxRows
         const capacity = (maxRows === 1 && totalEntries === 1) ? 1 : (2 * maxRows);
         const isOverLimit = totalEntries > capacity;
         const maxContentCards = isOverLimit ? (capacity - 1) : totalEntries;
@@ -3527,7 +3379,6 @@ export class TagCompleteEngine {
             this.compoundContainer.appendChild(card);
         });
 
-        // If over limit, append Red Omission Warning Card in the last slot
         if (isOverLimit) {
             const omittedEntries = compoundEntries.slice(maxContentCards);
             const omittedSourcesMap = new Map();
@@ -3544,7 +3395,6 @@ export class TagCompleteEngine {
             const inner = document.createElement("div");
             inner.className = "acCardInner";
 
-            // Front face
             const front = document.createElement("div");
             front.className = "acCardFront";
 
@@ -3564,7 +3414,6 @@ export class TagCompleteEngine {
             front.appendChild(sub);
             front.appendChild(action);
 
-            // Back face (Multi-LoRA selector)
             const back = document.createElement("div");
             back.className = "acCardBack";
 
@@ -3583,7 +3432,6 @@ export class TagCompleteEngine {
                 const btnGroup = document.createElement("div");
                 btnGroup.className = `acModelBtnGroup ${extMeta ? "has-ext" : "no-ext"}`;
 
-                // 1. Left Primary Button (Open Local LoRA Manager Info Modal)
                 const mainBtn = document.createElement("button");
                 mainBtn.type = "button";
                 mainBtn.className = "acModelBtnMain";
@@ -3613,7 +3461,6 @@ export class TagCompleteEngine {
 
                 btnGroup.appendChild(mainBtn);
 
-                // 2. Right Secondary Button (Open External Civitai / HF Page)
                 if (extMeta) {
                     const extBtn = document.createElement("button");
                     extBtn.type = "button";
@@ -3639,7 +3486,6 @@ export class TagCompleteEngine {
             inner.appendChild(back);
             noticeCard.appendChild(inner);
 
-            // Click handler on notice card (outside individual model buttons)
             noticeCard.addEventListener("mousedown", (e) => {
                 if (e.target.closest(".acModelBtnGroup")) return;
                 if (inner.classList.contains("flipped") && e.target.closest(".acOmittedModelList")) return;
@@ -3663,7 +3509,6 @@ export class TagCompleteEngine {
             this.compoundContainer.appendChild(noticeCard);
         }
 
-        // Configure two-col class
         const numRendered = this.compoundContainer.children.length;
         if (numRendered >= 4 || (maxRows === 1 && numRendered >= 2) || (this.compoundContainer.classList.contains("two-col") && numRendered >= 2)) {
             this.compoundContainer.classList.add("two-col");
@@ -3682,7 +3527,6 @@ export class TagCompleteEngine {
             return;
         }
 
-        // 1. Separate Compound Prompt Sets Floating Card (placed above the thumbnail card)
         const compoundEntries = [];
         item.sources.forEach(source => {
             if (Array.isArray(source.compoundBlocks) && source.compoundBlocks.length > 0) {
@@ -3710,7 +3554,6 @@ export class TagCompleteEngine {
             this.loraPreviewCard.style.display = "none";
         }
 
-        // Thumbnail preview card and LoRA path
         this.triggerPreviewCard.innerHTML = "";
         this.releaseActiveVideos();
         this.triggerPreviewCard.style.display = "flex";
@@ -3813,7 +3656,6 @@ export class TagCompleteEngine {
                 });
             }
 
-            // 1. Thumbnail Container (2:3 portrait)
             const thumbContainer = document.createElement("div");
             thumbContainer.className = "acTriggerThumbContainer";
             col.appendChild(thumbContainer);
@@ -3862,7 +3704,7 @@ export class TagCompleteEngine {
                 }
             }
 
-            // Fast-path: if not yet cached and no direct previewUrl, resolve in background via clean JSON probe
+            // Cache miss: resolve local or LM thumbnail asynchronously
             if (!cachedThumb && !source.previewUrl && (rawPath || cleanName)) {
                 const probeUrl = `/autocomplete-plus-plus/models/thumbnail?type=loras&name=${encodeURIComponent(rawPath || cleanName)}&info=1`;
                 (async () => {
@@ -3915,7 +3757,6 @@ export class TagCompleteEngine {
                 })();
             }
 
-            // 2. Full LoRA Path and Name (2-line clamped with hover tooltip)
             const nameDiv = document.createElement("div");
             nameDiv.className = "acTriggerModelName";
             nameDiv.textContent = rawPath || cleanName;
@@ -4079,7 +3920,6 @@ export class TagCompleteEngine {
             const btnGroup = document.createElement("div");
             btnGroup.className = `acModelBtnGroup ${extMeta ? "has-ext" : "no-ext"}`;
 
-            // 1. Left Primary Button (Open Local LoRA Manager Info Modal)
             const mainBtn = document.createElement("button");
             mainBtn.type = "button";
             mainBtn.className = "acModelBtnMain";
@@ -4110,7 +3950,6 @@ export class TagCompleteEngine {
 
             btnGroup.appendChild(mainBtn);
 
-            // 2. Right Secondary Button (Open External Civitai / HF Page) - only if external link exists
             if (extMeta) {
                 const extBtn = document.createElement("button");
                 extBtn.type = "button";
@@ -4131,7 +3970,6 @@ export class TagCompleteEngine {
             this.infoPopover.appendChild(btnGroup);
         });
 
-        // Position popover directly above anchorElement with exact arrow alignment
         const positionPopover = () => {
             if (!this.infoPopover || this.infoPopover.style.display !== "flex") return;
             const aRect = anchorElement && typeof anchorElement.getBoundingClientRect === "function" 
@@ -4140,7 +3978,7 @@ export class TagCompleteEngine {
 
             if (!aRect) return;
 
-            // Use offsetWidth / offsetHeight (unaffected by CSS transforms/scale animations)
+            // Use offsetWidth/offsetHeight so CSS scale transforms do not skew placement
             const popWidth = this.infoPopover.offsetWidth || 295;
             const popHeight = this.infoPopover.offsetHeight || 100;
 
@@ -4197,7 +4035,6 @@ export class TagCompleteEngine {
         const visibleBottom = vvTop + vvHeight;
         const visibleRight = vvLeft + vvWidth;
 
-        // Viewport boundary clamping & flip upward if bottom space is constrained by virtual keyboard
         if (top + rect.height > visibleBottom - 10) {
             const spaceAbove = coords.top;
             const spaceBelow = visibleBottom - (coords.bottom + 6 + vvTop);
@@ -4339,42 +4176,35 @@ export class TagCompleteEngine {
         let insertText = item.text;
         let autoComma = fmtSettings.autoInsertComma;
 
-        // 0.5. Trigger prefix selection ("<trigger:") -> place cursor right after colon
         if (item.type === "trigger_prefix") {
             insertText = "<trigger:";
             autoComma = false;
         }
 
-        // 1. LoRA prefix selection ("<lora:") -> place cursor right after colon
         if (item.type === "lora_prefix") {
             insertText = "<lora:";
             autoComma = false;
         }
 
-        // 2. Embedding prefix selection ("embedding:") -> place cursor right after colon
         if (item.type === "embedding_prefix") {
             insertText = "embedding:";
             autoComma = false;
         }
 
-        // 3. Category & Dictionary prefix selection ("/artist " or "/danbooru ") -> place cursor right after space
         if (item.type === "category_prefix" || item.type === "dict_prefix") {
             insertText = item.text;
             autoComma = false;
         }
 
-        // 4. Wildcard / LoRA Directory step ("__samples/" or "<lora:illustrious/") -> cursor after slash
         if (item.type === "wildcard_dir" || item.type === "wildcard_file_step" || item.type === "lora_dir") {
             insertText = item.text;
             autoComma = false;
         }
 
-        // 5. Wildcard Syntax Complete ("__samples/jewel__") -> complete standard wildcard
         if (item.type === "wildcard_syntax_complete") {
             insertText = item.text;
         }
 
-        // 6. Wildcard Item word selection -> replaces full __...__ with the chosen word
         if (item.type === "wildcard_item") {
             insertText = item.text;
         }
@@ -4392,7 +4222,7 @@ export class TagCompleteEngine {
                 .replace(/\\?\]/g, "\\]");
         }
 
-        // Anima Model: Ensure '@' prefix is attached to all real artist tags (excluding command / category prefixes)
+        // Prepend '@' to artist tags in Anima mode (excluding filter prefixes)
         if (this.isAnimaWorkflowActive()) {
             const isRealArtistTag = (item.type === "artist" || (!item.type && (item.category === 1 || item.catId === 1)))
                 && item.type !== "category_prefix"
@@ -4420,12 +4250,11 @@ export class TagCompleteEngine {
             item.type === "lora_dir"
         );
 
-        // Multi-word and attached tail overlap detection
+        // Detect and consume overlapping text already present after the cursor
         if (!item.type || item.type === "artist" || item.type === "trigger_word" || item.type === "wildcard_item" || item.type === "wildcard_syntax_complete") {
             const cleanChosen = insertText.toLowerCase().replace(/[\s_\\\-]+/g, "");
             const typedHead = (this.currentTagword || fullVal.substring(this.tagwordStart, this.tagwordEnd)).toLowerCase().replace(/[\s_\\\-]+/g, "");
 
-            // Extract the segment in `after` before the next unescaped delimiter (, : ( [ { ) ] } \n \r < >)
             let segmentLength = after.length;
             for (let i = 0; i < after.length; i++) {
                 const ch = after[i];
@@ -4450,11 +4279,9 @@ export class TagCompleteEngine {
                 const isContainedMatch = cleanChosen.includes(cleanSegment);
                 const isWithinLength = (typedHead.length + cleanSegment.length <= cleanChosen.length + 1);
 
-                // 1. Check multi-word segment overlap
                 if (isExactRecombine || ((isSuffixMatch || isContainedMatch) && isWithinLength)) {
                     after = after.substring(segmentLength);
                 } else {
-                    // 2. Fallback: check single attached word tail (e.g. `maste|piece` -> `tail` is `piece`)
                     const attachedTailMatch = after.match(/^[a-zA-Z0-9_-]+/);
                     if (attachedTailMatch) {
                         const tail = attachedTailMatch[0].toLowerCase().replace(/[\s_\\\-]+/g, "");
@@ -4471,7 +4298,7 @@ export class TagCompleteEngine {
             }
         }
 
-        // 7. Grammar-Aware Context Sniffing on `after` (text immediately following the tagword)
+        // Adjust trailing comma/spaces based on characters immediately following the insertion
         let hasExistingComma = false;
         if (!isSpecialPrefix) {
             const colonMatch = after.match(/^[ \t]*:/);
@@ -4480,25 +4307,20 @@ export class TagCompleteEngine {
             const commaMatch = after.match(/^[ \t]*,+[ \t]*/);
 
             if (colonMatch) {
-                // Case 1: Followed by weight colon (e.g. `(smile :1.2)`) -> Suppress comma, absorb isolating spaces
                 autoComma = false;
                 after = after.replace(/^[ \t]*/, "");
             } else if (bracketMatch) {
-                // Case 2: Followed by closing bracket (e.g. `(smile )` or `{smile }`) -> Suppress comma, absorb isolating spaces
                 autoComma = false;
                 after = after.replace(/^[ \t]*/, "");
             } else if (pipeMatch) {
-                // Case 2.5: Followed by dynamic prompt / alternation pipe (e.g. `{bl|green}`) -> Suppress comma, absorb isolating spaces
                 autoComma = false;
                 after = after.replace(/^[ \t]*/, "");
             } else if (commaMatch) {
-                // Case 3: Followed by existing comma(s) -> Absorb old comma(s) and isolating spaces (Scheme B)
                 hasExistingComma = true;
                 if (autoComma) {
                     after = after.substring(commaMatch[0].length);
                 }
             } else if (autoComma) {
-                // Case 4: Followed by normal text / spaces -> Absorb leading horizontal spaces to avoid double spacing
                 after = after.replace(/^[ \t]*/, "");
             }
         }
@@ -4511,16 +4333,13 @@ export class TagCompleteEngine {
 
         this.target.value = before + insertText + after;
 
-        // Check if there was any content after the cursor on the same line
         const isEndOfLineOrPrompt = /^[ \t]*(\r?\n|$)/.test(originalAfter);
 
+        // Move cursor past inserted comma at line end, special prefix, or replaced comma; otherwise stay after tag
         let newCursorPos;
         if (isSpecialPrefix || isEndOfLineOrPrompt || hasExistingComma) {
-            // End of line/prompt, interactive prefix, or comma-absorbed mid-prompt completion
-            // -> place cursor at the very end of inserted text (after comma/space)
             newCursorPos = before.length + insertText.length;
         } else {
-            // Middle of prompt without existing comma -> keep cursor right after the word's last character
             newCursorPos = before.length + tagWordOnly.length;
         }
 
@@ -4532,7 +4351,6 @@ export class TagCompleteEngine {
         this.target.dispatchEvent(new Event("change", { bubbles: true }));
         this.isInserting = false;
 
-        // Record usage frequency only for tags, artists, LoRAs, and embeddings
         if (!item.type || item.type === "artist" || item.type === "lora" || item.type === "embeddings") {
             const usageTag = item.cleanName || item.text || item.name;
             if (usageTag && !usageTag.startsWith("/") && !usageTag.startsWith("__") && !usageTag.startsWith("<lora:") && !usageTag.startsWith("embedding:")) {
@@ -4540,7 +4358,6 @@ export class TagCompleteEngine {
             }
         }
 
-        // For interactive prefixes and folder/file steps: re-trigger completion list immediately
         if (
             item.type === "lora_prefix" ||
             item.type === "trigger_prefix" ||
@@ -4594,7 +4411,7 @@ export class TagCompleteEngine {
         }
         this.target = event.target;
 
-        // Suspend candidate searches during key repeat
+        // Defer search while key is repeating to avoid lag; flush on keyup
         if (this.isKeyRepeating) {
             this.cancelPendingSearch();
             this.hasPendingInput = true;
@@ -4605,7 +4422,6 @@ export class TagCompleteEngine {
             return;
         }
 
-        // Immediate dismiss when tagword is empty (e.g. spaces, commas, backspaced to empty)
         const tagword = this.extractTagword(this.target);
         if (!tagword || tagword.length < 1) {
             this.cancelPendingSearch();
@@ -4613,7 +4429,7 @@ export class TagCompleteEngine {
             return;
         }
 
-        // Decouple search & rendering to the next animation frame for low latency keystroke display
+        // Schedule search on next animation frame to keep typing responsive
         this.hasPendingInput = false;
         this.cancelPendingSearch();
         this.pendingSearchTarget = this.target;
@@ -4628,7 +4444,6 @@ export class TagCompleteEngine {
     }
 
     async handleKeyDown(event) {
-        // Track key repeat state for text mutation keys
         if (event.repeat) {
             this.isKeyRepeating = true;
         }
@@ -4662,7 +4477,6 @@ export class TagCompleteEngine {
 
         if (!this.isVisible || this.results.length === 0) return;
 
-        // Handle active Info Popover number shortcuts (1, 2, 3...) and Escape
         if (this.infoPopover && this.infoPopover.style.display !== "none" && Array.isArray(this.activePopoverSources)) {
             if (event.key === "Escape") {
                 event.preventDefault();
@@ -4678,7 +4492,6 @@ export class TagCompleteEngine {
                     const extMeta = getExternalLinkMeta(rawUrl);
 
                     if (event.ctrlKey || event.metaKey) {
-                        // Ctrl + 1..9: Open External link (Civitai / HF)
                         if (extMeta) {
                             event.preventDefault();
                             event.stopPropagation();
@@ -4687,7 +4500,6 @@ export class TagCompleteEngine {
                             return;
                         }
                     } else {
-                        // Plain 1..9: Open Local LoRA Manager Info Modal
                         event.preventDefault();
                         event.stopPropagation();
                         this.hideInfoPopover();
@@ -4776,7 +4588,6 @@ export class TagCompleteEngine {
 
     async handleKeyUp(event) {
         this.isKeyRepeating = false;
-        // If an input was suspended during long-press repeating, resolve final state immediately
         if (this.hasPendingInput && this.target) {
             this.hasPendingInput = false;
             await this.triggerSearch(this.target);
@@ -4795,7 +4606,7 @@ export class TagCompleteEngine {
             }
         });
 
-        // Trigger thumbnail preview for currently selected item with 200ms skimming debounce
+        // Debounce thumbnail preview during rapid selection changes
         if (this.previewDebounceTimer) {
             clearTimeout(this.previewDebounceTimer);
             this.previewDebounceTimer = null;

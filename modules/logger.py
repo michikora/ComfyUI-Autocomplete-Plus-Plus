@@ -1,4 +1,4 @@
-# Standardized ANSI Colored Logger for ComfyUI-Autocomplete-Plus-Plus
+# ANSI colored console logger
 import sys
 
 def _init_ansi() -> bool:
@@ -26,17 +26,13 @@ COLOR_RESET = "\033[0m" if _has_color else ""
 TAG = "[ComfyUI-Autocomplete-Plus-Plus]"
 
 def info(msg: str):
-    """Outputs info log with green level tag."""
     print(f"{COLOR_GREEN}[INFO]{COLOR_RESET} {TAG} {msg}", flush=True)
 
 def warning(msg: str):
-    """Outputs warning log with yellow level tag."""
     print(f"{COLOR_YELLOW}[WARNING]{COLOR_RESET} {TAG} {msg}", flush=True)
 
 def error(msg: str):
-    """Outputs error log with red level tag."""
     print(f"{COLOR_RED}[ERROR]{COLOR_RESET} {TAG} {msg}", flush=True)
 
 def debug(msg: str):
-    """Outputs debug log with cyan level tag."""
     print(f"{COLOR_CYAN}[DEBUG]{COLOR_RESET} {TAG} {msg}", flush=True)

@@ -1,26 +1,20 @@
-:root, body, #tagcomplete-popup-container, #tagcomplete-preview-card, #tagcomplete-trigger-preview-card, #tagcomplete-compound-card, #tagcomplete-info-popover, #tagcomplete-lora-modal {
+:root, body, #tagcomplete-popup-container, #tagcomplete-csv-popup-container, #tagcomplete-preview-card, #tagcomplete-trigger-preview-card, #tagcomplete-compound-card, #tagcomplete-info-popover, #tagcomplete-lora-modal {
   /* Inherit directly from ComfyUI theme variables with dark fallbacks */
-  --ac-results-neutral-text: var(--input-text, var(--fg-color, #e2e8f0));
-  --ac-results-bg: var(--comfy-menu-bg, var(--bg-color, #18181b));
-  --ac-results-border-color: var(--border-color, var(--p-border-color, #374151));
+  --ac-results-neutral-text: var(--popover-foreground, var(--foreground, var(--base-foreground, var(--input-text, var(--fg-color, #e2e8f0)))));
+  --ac-results-bg: var(--popover, var(--background, var(--base-background, var(--comfy-menu-bg, var(--bg-color, #18181b)))));
+  --ac-results-border-color: var(--border, var(--border-default, var(--interface-stroke, var(--border-color, var(--p-border-color, #374151)))));
   --ac-results-border-width: 1px;
-  
-  /* Row tint variables */
+
   --ac-results-bg-odd: rgba(128, 128, 128, 0.07);
   --ac-results-hover: rgba(128, 128, 128, 0.16);
-  --ac-results-selected: color-mix(in srgb, var(--p-primary-color, #2563eb) 26%, var(--comfy-menu-bg, var(--bg-color, #18181b)));
-  --ac-meta-text-color: var(--descrip-text, #94a3b8);
+  --ac-results-selected: color-mix(in srgb, var(--primary-background, var(--p-primary-color, #2563eb)) 26%, var(--ac-results-bg));
+  --ac-meta-text-color: var(--muted-foreground, var(--descrip-text, #94a3b8));
   --ac-origin-badge-bg: rgba(128, 128, 128, 0.14);
   --ac-origin-badge-border: rgba(128, 128, 128, 0.28);
-  --ac-wiki-btn-bg: var(--p-primary-color, #2563eb);
-  --ac-wiki-btn-hover: color-mix(in srgb, var(--p-primary-color, #2563eb) 85%, white 15%);
-  --ac-wiki-btn-text: #ffffff;
-  
-  /* Adaptive Scrollbars */
+
   --ac-scrollbar-thumb: rgba(128, 128, 128, 0.45);
   --ac-scrollbar-thumb-hover: rgba(128, 128, 128, 0.75);
 
-  /* Card accent colors: Purple (Compound) & Rose/Red (Omitted/Warning) */
   --ac-purple-accent: #a78bfa;
   --ac-purple-accent-hover: #c4b5fd;
   --ac-purple-border: rgba(167, 139, 250, 0.4);
@@ -52,30 +46,29 @@
   --ac-img-overlay-bg: color-mix(in srgb, var(--ac-results-bg) 94%, transparent);
 }
 
-/* Light Theme Adaptive Overrides - Applied when ComfyUI is in Light Theme or Pure White */
+/* Light theme overrides */
 body.light-theme, body[data-theme="light"], .comfy-theme-light, [data-theme="light"],
 html.light, html[data-theme="light"],
 #tagcomplete-popup-container[data-theme="light"],
+#tagcomplete-csv-popup-container[data-theme="light"],
 #tagcomplete-preview-card[data-theme="light"],
 #tagcomplete-trigger-preview-card[data-theme="light"],
 #tagcomplete-compound-card[data-theme="light"],
 #tagcomplete-info-popover[data-theme="light"],
 #tagcomplete-lora-modal[data-theme="light"] {
-  --ac-results-neutral-text: #0f172a;
-  --ac-meta-text-color: #64748b;
-  --ac-results-bg: var(--comfy-menu-bg, var(--bg-color, #ffffff));
-  --ac-results-border-color: var(--border-color, var(--p-border-color, #cbd5e1));
+  --ac-results-neutral-text: var(--popover-foreground, var(--foreground, var(--base-foreground, #0f172a)));
+  --ac-meta-text-color: var(--muted-foreground, var(--descrip-text, #64748b));
+  --ac-results-bg: var(--popover, var(--background, var(--base-background, var(--comfy-menu-bg, var(--bg-color, #ffffff)))));
+  --ac-results-border-color: var(--border, var(--border-default, var(--interface-stroke, var(--border-color, var(--p-border-color, #cbd5e1)))));
   --ac-results-bg-odd: rgba(0, 0, 0, 0.045);
   --ac-results-hover: rgba(0, 0, 0, 0.085);
   --ac-origin-badge-bg: rgba(0, 0, 0, 0.06);
   --ac-origin-badge-border: rgba(0, 0, 0, 0.18);
-  --ac-results-selected: color-mix(in srgb, var(--p-primary-color, #2563eb) 18%, #f1f5f9);
+  --ac-results-selected: color-mix(in srgb, var(--primary-background, var(--p-primary-color, #2563eb)) 18%, var(--ac-results-bg));
 
-  /* Visible contrast scrollbar for pure white / light backgrounds */
   --ac-scrollbar-thumb: rgba(0, 0, 0, 0.28);
   --ac-scrollbar-thumb-hover: rgba(0, 0, 0, 0.55);
 
-  /* Accent colors for light theme */
   --ac-purple-accent: #7c3aed;
   --ac-purple-accent-hover: #6d28d9;
   --ac-purple-border: rgba(124, 58, 237, 0.4);
@@ -85,8 +78,7 @@ html.light, html[data-theme="light"],
   --ac-rose-accent-hover: #be123c;
   --ac-rose-border: rgba(225, 29, 72, 0.4);
   --ac-rose-bg: rgba(225, 29, 72, 0.1);
-  
-  /* Deeper category colors for light backgrounds */
+
   --ac-cat-general: #0284c7;
   --ac-cat-artist: #dc2626;
   --ac-cat-copyright: #9333ea;
@@ -112,7 +104,7 @@ html.light, html[data-theme="light"],
   box-sizing: border-box;
   border-radius: 8px !important;
   overflow: hidden !important;
-  border: var(--ac-results-border-width, 1px) solid var(--border-color, var(--ac-results-border-color, #374151)) !important;
+  border: var(--ac-results-border-width, 1px) solid var(--ac-results-border-color) !important;
   background-color: var(--ac-results-bg) !important;
   box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.4), 0 8px 10px -6px rgba(0, 0, 0, 0.3) !important;
   resize: horizontal;
@@ -255,21 +247,18 @@ html.light, html[data-theme="light"],
   transition: opacity 0.12s ease, border-color 0.12s ease, background-color 0.12s ease, transform 0.1s ease !important;
 }
 
-/* 1. Local CSV tag badge */
 .ac-origin-badge.ac-badge-tag {
   background: rgba(226, 196, 126, 0.10) !important;
   border: 1px solid rgba(226, 196, 126, 0.28) !important;
   color: #dfc38c !important;
 }
 
-/* 2. LoRA badge */
 .ac-origin-badge.ac-badge-lora {
   background: rgba(244, 114, 182, 0.14) !important;
   border: 1px solid rgba(244, 114, 182, 0.38) !important;
   color: #f472b6 !important;
 }
 
-/* 3. Trigger word badge */
 .ac-origin-badge.ac-badge-trigger {
   background: rgba(167, 139, 250, 0.14) !important;
   border: 1px solid rgba(167, 139, 250, 0.38) !important;
@@ -280,35 +269,30 @@ html.light, html[data-theme="light"],
   color: #a78bfa !important;
 }
 
-/* 4. Embedding badge */
 .ac-origin-badge.ac-badge-em {
   background: rgba(56, 189, 248, 0.14) !important;
   border: 1px solid rgba(56, 189, 248, 0.38) !important;
   color: #38bdf8 !important;
 }
 
-/* 5. Wildcard badge */
 .ac-origin-badge.ac-badge-wc {
   background: rgba(52, 211, 153, 0.14) !important;
   border: 1px solid rgba(52, 211, 153, 0.38) !important;
   color: #34d399 !important;
 }
 
-/* 6. Dictionary prefix badge */
 .ac-origin-badge.ac-badge-dict {
   background: rgba(77, 115, 241, 0.14) !important;
   border: 1px solid rgba(77, 115, 241, 0.38) !important;
   color: #4d73f1 !important;
 }
 
-/* 7. Category filter badge */
 .ac-origin-badge.ac-badge-cat {
   background: rgba(74, 145, 229, 0.14) !important;
   border: 1px solid rgba(74, 145, 229, 0.38) !important;
   color: #4a91e5 !important;
 }
 
-/* 8. Frequent tag badges (Favor) - Rank 1 */
 .ac-origin-badge.ac-badge-fav,
 .ac-origin-badge.ac-badge-fav-1 {
   background: rgba(255, 57, 57, 0.16) !important;
@@ -318,7 +302,6 @@ html.light, html[data-theme="light"],
   letter-spacing: 0.3px !important;
 }
 
-/* Rank 2 */
 .ac-origin-badge.ac-badge-fav-2 {
   background: rgba(255, 112, 112, 0.14) !important;
   border: 1px solid rgba(255, 112, 112, 0.40) !important;
@@ -327,7 +310,6 @@ html.light, html[data-theme="light"],
   letter-spacing: 0.3px !important;
 }
 
-/* Rank 3 */
 .ac-origin-badge.ac-badge-fav-3 {
   background: rgba(255, 150, 150, 0.12) !important;
   border: 1px solid rgba(255, 150, 150, 0.35) !important;
@@ -732,7 +714,6 @@ body[data-theme="light"] .ac-wiki-btn:hover,
   box-sizing: border-box !important;
 }
 
-/* Step 1: Continuous height adjustment */
 .acCompoundFloatingContainer.compact-clamp .acCompoundText {
   padding: 0 10px 6px 10px !important;
 }
@@ -1329,7 +1310,6 @@ body[data-theme="light"] .ac-wiki-btn:hover,
   box-shadow: 0 0 10px var(--ac-rose-bg) !important;
 }
 
-/* Left Main Button: Opens Local LoRA Info */
 .acModelBtnMain {
   flex-grow: 1 !important;
   display: flex !important;
@@ -1406,7 +1386,6 @@ body[data-theme="light"] .ac-wiki-btn:hover,
   height: 14px !important;
 }
 
-/* Right Secondary Button: Opens External URL (Civitai / HuggingFace) */
 .acModelBtnExt {
   flex-shrink: 0 !important;
   display: inline-flex !important;
@@ -2051,7 +2030,7 @@ body[data-theme="light"] .ac-wiki-btn:hover,
   background: var(--ac-gallery-badge-bg, rgba(0, 0, 0, 0.65)) !important;
   backdrop-filter: blur(6px) !important;
   -webkit-backdrop-filter: blur(6px) !important;
-  color: var(--input-text, var(--fg-color, var(--ac-results-neutral-text, #e2e8f0))) !important;
+  color: var(--ac-results-neutral-text) !important;
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
@@ -2390,6 +2369,11 @@ body.ac-node-override-active .autocomplete-container:not(:has(textarea)) {
 }
 
 /* Disabled / Readonly widget styling for controller nodes */
+.ac-widget-disabled-wrap {
+  opacity: 0.55 !important;
+  cursor: not-allowed !important;
+}
+
 textarea.ac-widget-disabled,
 .ac-widget-disabled textarea {
   opacity: 0.42 !important;
@@ -2399,30 +2383,75 @@ textarea.ac-widget-disabled,
   user-select: none !important;
 }
 
-/* Hide copy button only when extra_tag_files or keep_underscores_list textarea is disabled */
+textarea.ac-widget-disabled::placeholder,
+textarea.ac-widget-disabled::-webkit-input-placeholder {
+  opacity: 0.85 !important;
+}
+
+textarea.comfy-multiline-input.ac-widget-disabled,
+.dom-widget textarea.ac-widget-disabled {
+  opacity: 0.6 !important;
+}
+
+textarea.comfy-multiline-input.ac-widget-disabled::placeholder,
+textarea.comfy-multiline-input.ac-widget-disabled::-webkit-input-placeholder,
+.dom-widget textarea.ac-widget-disabled::placeholder,
+.dom-widget textarea.ac-widget-disabled::-webkit-input-placeholder {
+  color: var(--descrip-text, var(--muted-foreground, #94a3b8)) !important;
+  opacity: 0.9 !important;
+}
+
+/* Hide copy/action buttons when controller textarea is disabled */
 div[node-type="AutocompletePlusDictionariesController"] > textarea:disabled ~ button,
 div[node-type="AutocompletePlusDictionariesController"] > textarea[readonly] ~ button,
 div[node-type="AutocompletePlusDictionariesController"] > textarea.ac-widget-disabled ~ button,
 div[node-type="AutocompletePlusFormattingController"] > textarea:disabled ~ button,
 div[node-type="AutocompletePlusFormattingController"] > textarea[readonly] ~ button,
-div[node-type="AutocompletePlusFormattingController"] > textarea.ac-widget-disabled ~ button {
+div[node-type="AutocompletePlusFormattingController"] > textarea.ac-widget-disabled ~ button,
+.ac-widget-disabled-wrap [data-part="widget-textarea-actions"],
+div[node-type="AutocompletePlusDictionariesController"]:has(> textarea:disabled, > textarea[readonly], > textarea.ac-widget-disabled) [data-part="widget-textarea-actions"],
+div[node-type="AutocompletePlusFormattingController"]:has(> textarea:disabled, > textarea[readonly], > textarea.ac-widget-disabled) [data-part="widget-textarea-actions"] {
   display: none !important;
 }
 
-/* Controller Conflict / Status Badge (Node 2.0 Footer Pill) */
+/* Controller conflict status badge (Node 2.0 footer row) */
+.ac-controller-status-footer {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  flex: 0 0 auto !important;
+  width: 100% !important;
+  min-height: 22px !important;
+  margin: 8px 0 0 0 !important;
+  padding: 0 12px 1px 12px !important;
+  box-sizing: border-box !important;
+  pointer-events: none !important;
+}
+
 .ac-controller-status-badge {
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
-  height: 1.5rem !important; /* 24px, matches origin pill height */
-  padding: 0 8px !important;
+  flex: 0 0 auto !important;
+  width: fit-content !important;
+  max-width: max-content !important;
+  align-self: center !important;
+  justify-self: end !important;
+  height: 22px !important;
+  min-height: 22px !important;
+  padding: 0 9px !important;
   border-radius: 9999px !important;
   font-size: 11px !important;
   font-weight: 600 !important;
+  line-height: 1 !important;
   letter-spacing: 0.3px !important;
+  white-space: nowrap !important;
   cursor: pointer !important;
   user-select: none !important;
-  transition: all 0.15s ease !important;
+  pointer-events: auto !important;
+  box-sizing: border-box !important;
+  transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease !important;
   backdrop-filter: blur(4px) !important;
 }
 
@@ -2433,9 +2462,10 @@ div[node-type="AutocompletePlusFormattingController"] > textarea.ac-widget-disab
   box-shadow: 0 0 6px rgba(16, 185, 129, 0.22) !important;
 }
 
-.ac-controller-status-badge.ac-status-active:hover {
+.ac-controller-status-badge.ac-status-active:not(.ac-status-muted):hover {
   background: rgba(16, 185, 129, 0.25) !important;
-  box-shadow: 0 0 10px rgba(16, 185, 129, 0.4) !important;
+  border-color: rgba(16, 185, 129, 0.7) !important;
+  box-shadow: 0 0 10px rgba(16, 185, 129, 0.38) !important;
 }
 
 .ac-controller-status-badge.ac-status-inactive {
@@ -2443,13 +2473,53 @@ div[node-type="AutocompletePlusFormattingController"] > textarea.ac-widget-disab
   border: 1px solid rgba(245, 158, 11, 0.45) !important;
   color: #fbbf24 !important;
   box-shadow: 0 0 6px rgba(245, 158, 11, 0.20) !important;
-  opacity: 0.85 !important;
+  opacity: 0.88 !important;
 }
 
-.ac-controller-status-badge.ac-status-inactive:hover {
+.ac-controller-status-badge.ac-status-inactive:not(.ac-status-muted):hover {
   background: rgba(245, 158, 11, 0.25) !important;
+  border-color: rgba(245, 158, 11, 0.7) !important;
   box-shadow: 0 0 10px rgba(245, 158, 11, 0.35) !important;
   opacity: 1 !important;
+}
+
+.ac-controller-status-badge.ac-status-muted,
+.ac-controller-status-badge.ac-status-muted:hover {
+  cursor: default !important;
+  opacity: 0.65 !important;
+  box-shadow: none !important;
+}
+
+.ac-controller-status-footer[data-theme="light"] .ac-controller-status-badge.ac-status-active,
+body.light-theme .ac-controller-status-badge.ac-status-active,
+body[data-theme="light"] .ac-controller-status-badge.ac-status-active {
+  background: rgba(16, 185, 129, 0.14) !important;
+  border-color: rgba(5, 150, 105, 0.45) !important;
+  color: #059669 !important;
+  box-shadow: 0 0 4px rgba(16, 185, 129, 0.16) !important;
+}
+
+.ac-controller-status-footer[data-theme="light"] .ac-controller-status-badge.ac-status-active:not(.ac-status-muted):hover,
+body.light-theme .ac-controller-status-badge.ac-status-active:not(.ac-status-muted):hover,
+body[data-theme="light"] .ac-controller-status-badge.ac-status-active:not(.ac-status-muted):hover {
+  background: rgba(16, 185, 129, 0.24) !important;
+  border-color: rgba(5, 150, 105, 0.65) !important;
+}
+
+.ac-controller-status-footer[data-theme="light"] .ac-controller-status-badge.ac-status-inactive,
+body.light-theme .ac-controller-status-badge.ac-status-inactive,
+body[data-theme="light"] .ac-controller-status-badge.ac-status-inactive {
+  background: rgba(245, 158, 11, 0.14) !important;
+  border-color: rgba(217, 119, 6, 0.45) !important;
+  color: #b45309 !important;
+  box-shadow: 0 0 4px rgba(245, 158, 11, 0.15) !important;
+}
+
+.ac-controller-status-footer[data-theme="light"] .ac-controller-status-badge.ac-status-inactive:not(.ac-status-muted):hover,
+body.light-theme .ac-controller-status-badge.ac-status-inactive:not(.ac-status-muted):hover,
+body[data-theme="light"] .ac-controller-status-badge.ac-status-inactive:not(.ac-status-muted):hover {
+  background: rgba(245, 158, 11, 0.24) !important;
+  border-color: rgba(217, 119, 6, 0.65) !important;
 }
 
 /* WebKit custom scrollbar styling for modal elements */
@@ -2533,4 +2603,268 @@ div[node-type="AutocompletePlusFormattingController"] > textarea.ac-widget-disab
     scrollbar-width: thin !important;
     scrollbar-color: var(--ac-rose-border) transparent !important;
   }
+}
+
+/* Settings dialog custom controls */
+.ac-settings-switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 24px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  cursor: pointer;
+  touch-action: manipulation;
+  outline: none;
+  transition: box-shadow 0.15s ease;
+}
+
+.ac-settings-switch:focus-visible {
+  box-shadow: 0 0 0 1px var(--ring, var(--border, var(--border-default, var(--border-color, #6e7581))));
+}
+
+.ac-settings-switch-track {
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  width: 36px;
+  height: 20px;
+  padding: 0 2px;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: 9999px;
+  background-color: var(--border, var(--border-default, var(--interface-stroke, var(--border-color, #5a5c63))));
+  transition: background-color 0.15s ease;
+}
+
+.ac-settings-switch[data-state="checked"] .ac-settings-switch-track {
+  background-color: var(--foreground, var(--base-foreground, var(--fg-color, #ffffff)));
+}
+
+.ac-settings-switch-thumb {
+  pointer-events: none;
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background-color: var(--background, var(--base-background, var(--comfy-menu-bg, var(--bg-color, #242730))));
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transform: translateX(0);
+  transition: transform 0.15s ease, background-color 0.15s ease;
+}
+
+.ac-settings-switch[data-state="checked"] .ac-settings-switch-thumb {
+  transform: translateX(14px);
+}
+
+.ac-settings-sublabel {
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--muted-foreground, var(--descrip-text, var(--input-text, #b2b7bd)));
+  user-select: none;
+}
+
+.ac-settings-textarea-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 220px;
+}
+
+.ac-settings-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border, var(--border-default, var(--interface-stroke, var(--border-color, #6e7581))));
+  background-color: var(--input, var(--secondary-background, var(--background, var(--comfy-input-bg, #2b2f38))));
+  color: var(--foreground, var(--base-foreground, var(--input-text, #ffffff)));
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.4;
+  resize: vertical;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ac-settings-textarea::placeholder {
+  color: var(--muted-foreground, var(--descrip-text, #b2b7bd));
+  opacity: 0.75;
+}
+
+.ac-settings-textarea:focus-visible {
+  border-color: var(--ring, var(--foreground, var(--border, #6e7581)));
+  box-shadow: 0 0 0 1px var(--ring, var(--border, var(--border-default, #6e7581)));
+}
+
+.ac-settings-confirm-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.ac-settings-select-wrap {
+  position: relative;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.ac-settings-select-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 176px;
+  height: 40px;
+  margin: 0;
+  padding: 0 10px 0 12px;
+  box-sizing: border-box;
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-color: var(--secondary, var(--secondary-background, var(--input, var(--comfy-input-bg, var(--bg-color, #2b2f38)))));
+  color: var(--foreground, var(--base-foreground, var(--fg-color, var(--input-text, #ffffff))));
+  font-family: inherit;
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.ac-settings-select-trigger:hover {
+  background-color: var(--accent, var(--muted, var(--comfy-input-bg, #363b47)));
+}
+
+.ac-settings-select-trigger:focus-visible,
+.ac-settings-select-trigger[data-state="open"] {
+  border-color: var(--border, var(--border-default, var(--border-color, #6e7581)));
+}
+
+.ac-settings-select-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.ac-settings-select-label.is-placeholder {
+  color: var(--muted-foreground, var(--descrip-text, var(--input-text, #b2b7bd)));
+}
+
+.ac-settings-select-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--muted-foreground, var(--foreground, currentColor));
+  transition: transform 0.15s ease;
+}
+
+.ac-settings-select-trigger[data-state="open"] .ac-settings-select-chevron {
+  transform: rotate(180deg);
+}
+
+.ac-settings-select-overlay {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 176px;
+  width: max-content;
+  max-width: min(320px, 80vw);
+  z-index: 3503;
+  display: none;
+  padding: 4px;
+  box-sizing: border-box;
+  border-radius: 8px;
+  border: 1px solid var(--border, var(--border-default, var(--border-color, #6e7581)));
+  background-color: var(--popover, var(--background, var(--base-background, var(--comfy-menu-bg, #242730))));
+  color: var(--popover-foreground, var(--foreground, var(--base-foreground, var(--fg-color, #ffffff))));
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.35), 0 4px 10px -4px rgba(0, 0, 0, 0.25);
+}
+
+.ac-settings-select-list-wrap {
+  max-height: 14rem;
+  overflow-y: auto;
+}
+
+.ac-settings-select-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ac-settings-select-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.35;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.12s ease;
+}
+
+.ac-settings-select-option:hover {
+  background-color: var(--accent, var(--muted, rgba(128, 128, 128, 0.16)));
+}
+
+.ac-settings-select-option.is-selected {
+  background-color: var(--muted, var(--accent, rgba(128, 128, 128, 0.12)));
+}
+
+.ac-settings-select-empty {
+  padding: 8px 10px;
+  font-size: 12.5px;
+  font-style: italic;
+  color: var(--muted-foreground, var(--descrip-text, #b2b7bd));
+}
+
+.ac-settings-checkbox {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  border-radius: 3px;
+  border: 1px solid var(--border, var(--border-default, var(--border-color, #6e7581)));
+  background-color: transparent;
+  color: var(--background, var(--base-background, var(--bg-color, #242730)));
+  pointer-events: none;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.ac-settings-checkbox.is-checked {
+  border-color: var(--foreground, var(--base-foreground, var(--fg-color, #ffffff)));
+  background-color: var(--foreground, var(--base-foreground, var(--fg-color, #ffffff)));
+}
+
+.ac-settings-select-option-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

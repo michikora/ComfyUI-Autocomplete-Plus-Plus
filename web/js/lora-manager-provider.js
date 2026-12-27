@@ -189,7 +189,7 @@ export async function searchLoraManager(partialTag, mode = "auto") {
     if (!descriptor) return [];
 
     const rawSearch = descriptor.search || "";
-    // If the search contains subfolders (e.g. 'Anima/' or 'Anima/con'), extract filename part for backend LM lookup
+    // Extract filename segment for LM lookup when query includes subfolders
     const lastSlash = rawSearch.lastIndexOf("/");
     const searchParam = lastSlash !== -1 ? rawSearch.substring(lastSlash + 1).trim() : rawSearch;
     const limit = lastSlash !== -1 ? 100 : 35;
@@ -308,7 +308,7 @@ export function parseTriggerWords(input) {
         parts.forEach(part => {
             const clean = part.trim();
             if (clean) {
-                // Normalize internal spaces to underscores after trimming (e.g. "hair ribbon" -> "hair_ribbon")
+                // Normalize internal spaces to underscores
                 const normalized = clean.replace(/\s+/g, "_");
                 if (!seen.has(normalized.toLowerCase())) {
                     seen.add(normalized.toLowerCase());
@@ -345,26 +345,24 @@ export function resolveExactLoraPath(inputName, loraList = []) {
     const cleanInputLower = cleanInput.toLowerCase();
     const cleanWithoutExtLower = cleanInputLower.replace(/\.(safetensors|ckpt|pt|bin)$/i, "");
 
-    // 1. Exact full relative path match against actual filesystem paths in loraList
     for (const l of loraList) {
         const lNorm = String(l).replace(/\\/g, "/");
         const lNormWithoutExtLower = lNorm.toLowerCase().replace(/\.(safetensors|ckpt|pt|bin)$/i, "");
         if (lNorm.toLowerCase() === cleanInputLower || lNormWithoutExtLower === cleanWithoutExtLower) {
-            return lNorm; // Returns exact disk path preserving real extension (.safetensors, .ckpt, .pt, etc.)
+            return lNorm;
         }
     }
 
-    // 2. Basename match across all subfolders against actual filesystem paths in loraList
     const inputBaseNameLower = cleanWithoutExtLower.split("/").pop();
     for (const l of loraList) {
         const lNorm = String(l).replace(/\\/g, "/");
         const lBaseNameLower = lNorm.toLowerCase().split("/").pop().replace(/\.(safetensors|ckpt|pt|bin)$/i, "");
         if (lBaseNameLower === inputBaseNameLower) {
-            return lNorm; // Returns exact disk path with real folder structure and real disk extension
+            return lNorm;
         }
     }
 
-    // 3. If model list is loaded and this model doesn't exist locally, return empty to skip querying
+    // Skip querying LM if local model list is loaded and model does not exist locally
     if (Array.isArray(loraList) && loraList.length > 0) {
         return "";
     }
@@ -424,7 +422,6 @@ export function extractTrainedBlocksAndWords(obj, depth = 0) {
 export function extractTrainedWordsFromPayload(obj, depth = 0) {
     return extractTrainedBlocksAndWords(obj, depth).triggerWords;
 }
-// Civitai domain host management
 export async function refreshCivitaiHost() {
     await fetchLMSettings(1500);
     return cachedCivitaiHost;
@@ -440,7 +437,7 @@ export function getCivitaiHost() {
 export function resolveCivitaiUrl(rawUrl, targetHost = null) {
     if (!rawUrl || typeof rawUrl !== "string") return "";
     const host = targetHost || getCivitaiHost();
-    // Only rewrite civitai URLs, keep HuggingFace / other URLs intact
+    // Rewrite Civitai host only; leave Hugging Face and other URLs intact
     if (/^https?:\/\/(www\.)?civitai\.(com|red)/i.test(rawUrl)) {
         return rawUrl.replace(/^https?:\/\/(www\.)?civitai\.(com|red)/i, `https://${host}`);
     }
@@ -591,7 +588,7 @@ export async function fetchLoraModelInfo(loraPath, loraList = [], forceRefresh =
         return existingCached;
     }
 
-    // Reuse in-flight request for the same model to prevent concurrent keystroke stampedes
+    // Deduplicate concurrent requests for the same model
     if (inFlightModelInfoRequests.has(dedupKey)) {
         return inFlightModelInfoRequests.get(dedupKey);
     }
@@ -695,7 +692,6 @@ export async function fetchLoraModelInfo(loraPath, loraList = [], forceRefresh =
                         return result;
                     }
 
-                    // Server responded normally with no matching model
                     const emptyResult = createEmptyModelInfo();
                     modelInfoCache.set(loraPath, emptyResult);
                     if (resolved && resolved !== loraPath) modelInfoCache.set(resolved, emptyResult);
@@ -703,10 +699,9 @@ export async function fetchLoraModelInfo(loraPath, loraList = [], forceRefresh =
                 }
             }
         } catch (e) {
-            // Fall through to transient failure handling
         }
 
-        // Do not poison modelInfoCache on timeout or network failure
+        // Do not cache transient network or timeout failures
         failedModelInfoCooldown.set(dedupKey, Date.now() + MODEL_INFO_FAILURE_COOLDOWN_MS);
         return existingCached || createEmptyModelInfo();
     })();
@@ -752,7 +747,6 @@ export async function getLoadedLorasTriggerWords(loraPaths, loraList = [], force
         await Promise.all(workers);
     }
 
-    // Insert into map in order of active LoRAs
     loraPaths.forEach((p, idx) => {
         const info = infos[idx] || { triggerWords: [], compoundBlocks: [] };
         const cleanName = stripExtensionBasename(p);

@@ -34,7 +34,6 @@ class LoraInfoModalManager {
         this.container.appendChild(this.dialog);
         document.body.appendChild(this.container);
 
-        // Click on backdrop (outside dialog) closes modal
         this.container.addEventListener("mousedown", (e) => {
             if (e.target === this.container) {
                 e.preventDefault();
@@ -292,7 +291,7 @@ class LoraInfoModalManager {
         if (!this.currentData || !Array.isArray(this.currentData.images)) return;
         if (!failedImgObj) return;
 
-        // 1. Local Preview Image 404 Failure: Swap to 404.webp fallback (never remove index 0)
+        // Local preview 404: swap to fallback image without removing index 0
         if (failedImgObj.isLocal) {
             if (failedImgObj.url !== ERROR_404_IMG_URL) {
                 failedImgObj.url = ERROR_404_IMG_URL;
@@ -307,7 +306,7 @@ class LoraInfoModalManager {
             return;
         }
 
-        // 2. Remote Gallery Images: Safely prune from list (never use 404.webp for network images)
+        // Remote gallery image failure: remove from list instead of showing 404 fallback
         const failedIdx = this.currentData.images.indexOf(failedImgObj);
         if (failedIdx === -1) return;
 
@@ -368,12 +367,10 @@ class LoraInfoModalManager {
             };
         }
 
-        // Update thumbnails active state
         this.dialog?.querySelectorAll(".acThumbItem").forEach((t, i) => {
             t.classList.toggle("active", i === this.activeImgIdx);
         });
 
-        // Scroll active thumbnail into view
         const activeThumb = this.dialog?.querySelector(`.acThumbItem[data-idx="${this.activeImgIdx}"]`);
         if (activeThumb) {
             activeThumb.scrollIntoView({
@@ -383,13 +380,11 @@ class LoraInfoModalManager {
             });
         }
 
-        // Update Prev / Next button states
         const prevBtn = this.dialog?.querySelector(".acGalleryPrev");
         const nextBtn = this.dialog?.querySelector(".acGalleryNext");
         if (prevBtn) prevBtn.classList.toggle("disabled", this.activeImgIdx <= 0);
         if (nextBtn) nextBtn.classList.toggle("disabled", this.activeImgIdx >= d.images.length - 1);
 
-        // Update center hit area meta hint
         const centerHit = this.dialog?.querySelector(".acGalleryCenter");
         const hasMeta = !!(currentImg?.meta && (currentImg.meta.prompt || currentImg.meta.Model || currentImg.meta.seed));
         const isLocal = !!currentImg?.isLocal;
@@ -405,7 +400,7 @@ class LoraInfoModalManager {
             }
         }
 
-        // If overlay is already open, dynamically switch metadata without closing; if new img has no meta, hide overlay
+        // Keep metadata overlay synced across image switches; hide if target image has no metadata
         if (this.isMetaOverlayOpen) {
             if (hasMeta) {
                 this.renderMetaOverlayContent();
@@ -448,23 +443,15 @@ class LoraInfoModalManager {
         showcaseCol.innerHTML = `
             <div class="acMainPreviewWrap">
                 <img id="acMainPreviewImg" src="${this.escapeAttr(activeImg.url)}" alt="Preview" />
-                
-                <!-- Left Prev Hit Area (22% width) -->
                 <div class="acGalleryHit acGalleryPrev ${hasPrev ? "" : "disabled"}" title="Previous Image (←)">
                     <span class="acGalleryArrow">&lsaquo;</span>
                 </div>
-                
-                <!-- Center Hit Area (56% width, click for meta) -->
                 <div class="acGalleryHit acGalleryCenter ${hasMeta ? "has-meta" : ""}" title="${hasMeta ? "Click to view image generation metadata" : ""}">
                     ${badgeHtml}
                 </div>
-                
-                <!-- Right Next Hit Area (22% width) -->
                 <div class="acGalleryHit acGalleryNext ${hasNext ? "" : "disabled"}" title="Next Image (→)">
                     <span class="acGalleryArrow">&rsaquo;</span>
                 </div>
-
-                <!-- Generation Metadata Overlay -->
                 <div id="acImgMetaOverlay" class="acImgMetaOverlay" style="display: none;"></div>
             </div>
             ${thumbsHtml}
@@ -532,7 +519,6 @@ class LoraInfoModalManager {
             `;
         }
 
-        // Key parameters list
         const params = [];
         if (meta.Model) params.push({ k: "Model", v: meta.Model });
         if (meta.sampler) params.push({ k: "Sampler", v: meta.sampler });
@@ -744,7 +730,6 @@ class LoraInfoModalManager {
         const d = this.currentData;
         if (!d) return;
 
-        // 1. Badges
         const badges = [];
         if (d.baseModel) badges.push(`<span class="acBadge acBadgeBase">${this.escapeHTML(d.baseModel)}</span>`);
         if (d.versionName) badges.push(`<span class="acBadge acBadgeVer">${this.escapeHTML(d.versionName)}</span>`);
@@ -760,7 +745,6 @@ class LoraInfoModalManager {
             `);
         }
 
-        // 2. Usage Tips
         let usageTipsHtml = "";
         if (d.usageTips) {
             try {
@@ -785,7 +769,6 @@ class LoraInfoModalManager {
             } catch (_) {}
         }
 
-        // 3. Compound Blocks (Long Prompt Presets / Costumes)
         let compoundHtml = "";
         if (Array.isArray(d.compoundBlocks) && d.compoundBlocks.length > 0) {
             const blockCards = d.compoundBlocks.map((block, bIdx) => {
@@ -811,7 +794,6 @@ class LoraInfoModalManager {
             `;
         }
 
-        // 4. Trained Words Chips
         let triggerWordsHtml = "";
         if (Array.isArray(d.triggerWords) && d.triggerWords.length > 0) {
             const tags = d.triggerWords.map(w => `<button class="acTriggerChip" data-tag="${this.escapeAttr(w)}" title="Click to copy">${this.escapeHTML(w)}</button>`).join("");
@@ -826,7 +808,6 @@ class LoraInfoModalManager {
             `;
         }
 
-        // 5. User Notes
         let notesHtml = "";
         if (d.notes && d.notes.trim() && d.notes.trim() !== "Add your notes here...") {
             notesHtml = `
@@ -837,7 +818,6 @@ class LoraInfoModalManager {
             `;
         }
 
-        // 6. Description
         let descHtml = "";
         if (d.description && d.description.trim()) {
             descHtml = `
@@ -848,7 +828,6 @@ class LoraInfoModalManager {
             `;
         }
 
-        // 7. Image gallery (right column)
         const activeImg = d.images[this.activeImgIdx] || d.images[0];
         const hasMeta = !!(activeImg?.meta && (activeImg.meta.prompt || activeImg.meta.Model || activeImg.meta.seed));
         const isLocal = !!activeImg?.isLocal;
@@ -872,7 +851,6 @@ class LoraInfoModalManager {
             thumbsHtml = `<div class="acThumbsStrip">${thumbs}</div>`;
         }
 
-        // Relative path for display
         const displayPath = d.folder ? `${d.folder}/${d.fileName}` : (d.fileName || d.cleanName);
 
         const hashes = (Array.isArray(d.sha256) ? d.sha256 : (d.sha256 ? [d.sha256] : []));
@@ -915,23 +893,15 @@ class LoraInfoModalManager {
                     <div class="acShowcaseCol">
                         <div class="acMainPreviewWrap">
                             <img id="acMainPreviewImg" src="${this.escapeAttr(activeImg.url)}" alt="Preview" />
-                            
-                            <!-- Left Prev Hit Area (22% width) -->
                             <div class="acGalleryHit acGalleryPrev ${hasPrev ? "" : "disabled"}" title="Previous Image (←)">
                                 <span class="acGalleryArrow">&lsaquo;</span>
                             </div>
-                            
-                            <!-- Center Hit Area (56% width, click for meta) -->
                             <div class="acGalleryHit acGalleryCenter ${hasMeta ? "has-meta" : ""}" title="${hasMeta ? "Click to view image generation metadata" : ""}">
                                 ${centerBadgeHtml}
                             </div>
-                            
-                            <!-- Right Next Hit Area (22% width) -->
                             <div class="acGalleryHit acGalleryNext ${hasNext ? "" : "disabled"}" title="Next Image (→)">
                                 <span class="acGalleryArrow">&rsaquo;</span>
                             </div>
-
-                            <!-- Generation Metadata Overlay -->
                             <div id="acImgMetaOverlay" class="acImgMetaOverlay" style="display: none;"></div>
                         </div>
                         ${thumbsHtml}
@@ -949,7 +919,6 @@ class LoraInfoModalManager {
             </div>
         `;
 
-        // Bind interactive events
         const closeBtn = this.dialog.querySelector(".acModalCloseBtn");
         if (closeBtn) {
             closeBtn.addEventListener("click", (e) => {
@@ -1000,7 +969,6 @@ class LoraInfoModalManager {
             });
         }
 
-        // Chip click to copy individual tag (turns green temporarily without replacing text)
         this.dialog.querySelectorAll(".acTriggerChip").forEach(chip => {
             chip.addEventListener("click", () => {
                 const tag = chip.getAttribute("data-tag");
@@ -1015,7 +983,6 @@ class LoraInfoModalManager {
             });
         });
 
-        // Modal preset card copy buttons
         this.dialog.querySelectorAll(".acModalPresetCopyBtn").forEach(btn => {
             btn.addEventListener("click", () => {
                 const text = btn.getAttribute("data-copy");

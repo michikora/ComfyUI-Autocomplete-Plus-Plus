@@ -1,5 +1,3 @@
-// Settings definitions and state management for ComfyUI-Autocomplete-Plus-Plus
- 
 export const id = "ComfyUI.AutocompletePlusPlus";
 export const name = "Autocomplete++";
 
@@ -39,7 +37,6 @@ export const settingValues = {
     maxSuggestions: 15,
     enablePromptExpansion: true,
     restoreChoicesOnPngImport: false,
-    restoreChoicesInterceptionMode: "Lite",
     wildcardMode: "Random",
     dynamicPromptMode: "Random",
     enableHotkeyEnhance: true,
@@ -51,7 +48,6 @@ export const settingValues = {
     enableConsoleDebugLogs: false,
 };
 
-// Persisted setting loader from localStorage
 function loadSetting(key, fallback, isNumber = false) {
     try {
         const saved = localStorage.getItem("Comfy.Settings." + id + "." + key);
@@ -63,7 +59,7 @@ function loadSetting(key, fallback, isNumber = false) {
     return fallback;
 }
 
-// Dual-write helper: saves to localStorage and synchronizes to backend user_data.json
+// Dual-write setting to localStorage and backend user_data.json
 export function persistSetting(key, value) {
     try {
         localStorage.setItem("Comfy.Settings." + id + "." + key, JSON.stringify(value));
@@ -81,14 +77,12 @@ export function persistSetting(key, value) {
     } catch (_) {}
 }
 
-// Centralized frontend debug logger (suppressed when enableConsoleDebugLogs is false)
 export function logDebug(...args) {
     if (settingValues.enableConsoleDebugLogs) {
         console.log(...args);
     }
 }
 
-// Global ComfyUI theme luminance detector (determines if UI is running in light theme)
 export function isComfyThemeLight() {
     try {
         if (typeof document === "undefined") return false;
@@ -102,24 +96,34 @@ export function isComfyThemeLight() {
             return true;
         }
 
+        const rootStyle = window.getComputedStyle(document.documentElement);
         const bodyStyle = window.getComputedStyle(document.body);
-        const menuBg = bodyStyle.getPropertyValue("--comfy-menu-bg") ||
-                       bodyStyle.getPropertyValue("--bg-color") ||
+        const readVar = (prop) =>
+            (bodyStyle.getPropertyValue(prop) || rootStyle.getPropertyValue(prop) || "").trim();
+
+        const menuBg = readVar("--background") ||
+                       readVar("--base-background") ||
+                       readVar("--comfy-menu-bg") ||
+                       readVar("--bg-color") ||
                        bodyStyle.backgroundColor || "";
 
         if (menuBg) {
             const tempEl = document.createElement("div");
-            tempEl.style.color = menuBg.trim();
+            tempEl.style.color = menuBg;
             document.body.appendChild(tempEl);
-            const rgbColor = window.getComputedStyle(tempEl).color;
+            const resolvedColor = window.getComputedStyle(tempEl).color;
             document.body.removeChild(tempEl);
 
-            const rgb = rgbColor.match(/\d+/g);
-            if (rgb && rgb.length >= 3) {
-                const r = parseInt(rgb[0], 10);
-                const g = parseInt(rgb[1], 10);
-                const b = parseInt(rgb[2], 10);
-                const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+            const unitMatch = resolvedColor.match(/^color\(\s*[^\s]+\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/);
+            const rgbMatch = unitMatch ? null : resolvedColor.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/);
+            const channels = unitMatch || rgbMatch;
+            if (channels) {
+                const r = parseFloat(channels[1]);
+                const g = parseFloat(channels[2]);
+                const b = parseFloat(channels[3]);
+                const lum = unitMatch
+                    ? (0.299 * r + 0.587 * g + 0.114 * b)
+                    : (0.299 * r + 0.587 * g + 0.114 * b) / 255;
                 if (lum > 0.55) return true;
             }
         }
@@ -127,7 +131,6 @@ export function isComfyThemeLight() {
     return false;
 }
 
-// Restore persisted settings from localStorage
 try {
     settingValues.enabled = loadSetting("Enabled", true);
     settingValues.keyAcceptTab = loadSetting("KeyAcceptTab", true);
@@ -164,9 +167,8 @@ try {
     settingValues.maxSuggestions = loadSetting("MaxSuggestions", 15, true);
     settingValues.enablePromptExpansion = loadSetting("EnablePromptExpansion", true);
     settingValues.restoreChoicesOnPngImport = loadSetting("RestoreChoicesOnPngImport", false);
-    settingValues.restoreChoicesInterceptionMode = loadSetting("RestoreChoicesInterceptionMode", "Lite");
 
-    // Load WildcardMode with backward compatibility
+    // Backward compatibility for legacy wildcard boolean settings
     let savedWcMode = loadSetting("WildcardMode", null);
     if (!savedWcMode) {
         const legacyWcSeed = loadSetting("WildcardFollowSeed", false);
@@ -177,7 +179,7 @@ try {
     }
     settingValues.wildcardMode = savedWcMode;
 
-    // Load DynamicPromptMode with backward compatibility
+    // Backward compatibility for legacy dynamic prompt boolean setting
     let savedDpMode = loadSetting("DynamicPromptMode", null);
     if (!savedDpMode) {
         const legacyDpSeed = loadSetting("DynamicPromptFollowSeed", false);
@@ -232,10 +234,7 @@ export async function refreshAvailableFiles() {
 function createConfirmButton(defaultText, confirmPrefix, doneText, onConfirm) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "p-button p-component text-sm font-medium transition-all rounded-md px-3 py-1.5 border";
-    btn.style.cursor = "pointer";
-    btn.style.fontSize = "12px";
-    btn.style.lineHeight = "1.4";
+    btn.className = "ac-settings-confirm-btn";
     btn.style.backgroundColor = "rgba(255, 82, 82, 0.12)";
     btn.style.color = "#ff5252";
     btn.style.borderColor = "rgba(255, 82, 82, 0.4)";
@@ -303,16 +302,16 @@ function createToggleSwitch(initialChecked, onChange) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.role = "switch";
-    btn.className = "group inline-flex h-6 w-10 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full border-0 bg-transparent p-0 transition-shadow outline-none focus-visible:ring-1 focus-visible:ring-border-default";
+    btn.className = "ac-settings-switch";
     btn.setAttribute("aria-checked", String(initialChecked));
     btn.setAttribute("data-state", initialChecked ? "checked" : "unchecked");
     btn.value = initialChecked ? "on" : "off";
 
     const track = document.createElement("span");
-    track.className = "pointer-events-none inline-flex h-5 w-9 items-center rounded-full border border-transparent bg-interface-stroke px-0.5 transition-colors group-data-[state=checked]:bg-primary-background";
+    track.className = "ac-settings-switch-track";
 
     const thumb = document.createElement("span");
-    thumb.className = "pointer-events-none block size-4 rounded-full bg-base-background shadow-sm transition-transform data-[state=checked]:translate-x-3.5 data-[state=unchecked]:translate-x-0";
+    thumb.className = "ac-settings-switch-thumb";
     thumb.setAttribute("data-state", initialChecked ? "checked" : "unchecked");
 
     track.appendChild(thumb);
@@ -334,7 +333,7 @@ function createToggleSwitch(initialChecked, onChange) {
 
 function createMultiSelectDropdown(initialValue, getAvailableOptions, onChange) {
     const rootContainer = document.createElement("div");
-    rootContainer.className = "form-input flex justify-end relative";
+    rootContainer.className = "ac-settings-select-wrap";
 
     let selectedSet = new Set(
         (initialValue || "")
@@ -343,34 +342,33 @@ function createMultiSelectDropdown(initialValue, getAvailableOptions, onChange) 
             .filter(Boolean)
     );
 
-    const selectRoot = document.createElement("div");
-    selectRoot.className = "p-select p-component p-inputwrapper p-inputwrapper-filled cursor-pointer select-none";
-    selectRoot.setAttribute("data-pc-name", "select");
-    selectRoot.setAttribute("data-pc-section", "root");
+    const selectRoot = document.createElement("button");
+    selectRoot.type = "button";
+    selectRoot.className = "ac-settings-select-trigger";
+    selectRoot.setAttribute("role", "combobox");
+    selectRoot.setAttribute("aria-haspopup", "listbox");
+    selectRoot.setAttribute("aria-expanded", "false");
+    selectRoot.setAttribute("data-state", "closed");
 
     const selectLabel = document.createElement("span");
-    selectLabel.className = "p-select-label";
-    selectLabel.setAttribute("tabindex", "0");
-    selectLabel.setAttribute("role", "combobox");
-    selectLabel.setAttribute("aria-haspopup", "listbox");
-    selectLabel.setAttribute("data-pc-section", "label");
+    selectLabel.className = "ac-settings-select-label";
 
-    const dropdownIconContainer = document.createElement("div");
-    dropdownIconContainer.className = "p-select-dropdown";
-    dropdownIconContainer.setAttribute("data-pc-section", "dropdown");
+    const dropdownIconContainer = document.createElement("span");
+    dropdownIconContainer.className = "ac-settings-select-chevron";
 
     const svgIcon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svgIcon.setAttribute("width", "14");
     svgIcon.setAttribute("height", "14");
     svgIcon.setAttribute("viewBox", "0 0 14 14");
     svgIcon.setAttribute("fill", "none");
-    svgIcon.setAttribute("class", "p-icon p-select-dropdown-icon");
     svgIcon.setAttribute("aria-hidden", "true");
-    svgIcon.setAttribute("data-pc-section", "dropdownicon");
 
     const svgPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    svgPath.setAttribute("d", "M7.01744 10.398C6.91269 10.3985 6.8089 10.378 6.71215 10.3379C6.61541 10.2977 6.52766 10.2386 6.45405 10.1641L1.13907 4.84913C1.03306 4.69404 0.985221 4.5065 1.00399 4.31958C1.02276 4.13266 1.10693 3.95838 1.24166 3.82747C1.37639 3.69655 1.55301 3.61742 1.74039 3.60402C1.92777 3.59062 2.11386 3.64382 2.26584 3.75424L7.01744 8.47394L11.769 3.75424C11.9189 3.65709 12.097 3.61306 12.2748 3.62921C12.4527 3.64535 12.6199 3.72073 12.7498 3.84328C12.8797 3.96582 12.9647 4.12842 12.9912 4.30502C13.0177 4.48162 12.9841 4.662 12.8958 4.81724L7.58083 10.1322C7.50996 10.2125 7.42344 10.2775 7.32656 10.3232C7.22968 10.3689 7.12449 10.3944 7.01744 10.398Z");
-    svgPath.setAttribute("fill", "currentColor");
+    svgPath.setAttribute("d", "M3.5 5.25L7 8.75L10.5 5.25");
+    svgPath.setAttribute("stroke", "currentColor");
+    svgPath.setAttribute("stroke-width", "1.4");
+    svgPath.setAttribute("stroke-linecap", "round");
+    svgPath.setAttribute("stroke-linejoin", "round");
     svgIcon.appendChild(svgPath);
     dropdownIconContainer.appendChild(svgIcon);
 
@@ -379,25 +377,14 @@ function createMultiSelectDropdown(initialValue, getAvailableOptions, onChange) 
     rootContainer.appendChild(selectRoot);
 
     const overlayPanel = document.createElement("div");
-    overlayPanel.className = "p-select-overlay p-component";
-    overlayPanel.setAttribute("data-pc-section", "overlay");
-    overlayPanel.style.position = "absolute";
-    overlayPanel.style.top = "calc(100% + 4px)";
-    overlayPanel.style.right = "0";
-    overlayPanel.style.minWidth = "100%";
-    overlayPanel.style.zIndex = "3503";
-    overlayPanel.style.display = "none";
+    overlayPanel.className = "ac-settings-select-overlay";
 
     const listContainer = document.createElement("div");
-    listContainer.className = "p-select-list-container";
-    listContainer.setAttribute("data-pc-section", "listcontainer");
-    listContainer.style.maxHeight = "14rem";
-    listContainer.style.overflowY = "auto";
+    listContainer.className = "ac-settings-select-list-wrap";
 
     const listUl = document.createElement("ul");
-    listUl.className = "p-select-list";
+    listUl.className = "ac-settings-select-list";
     listUl.setAttribute("role", "listbox");
-    listUl.setAttribute("data-pc-section", "list");
 
     listContainer.appendChild(listUl);
     overlayPanel.appendChild(listContainer);
@@ -407,10 +394,13 @@ function createMultiSelectDropdown(initialValue, getAvailableOptions, onChange) 
         const arr = Array.from(selectedSet);
         if (arr.length === 0) {
             selectLabel.textContent = "None (Select extra files...)";
-            selectLabel.classList.add("p-placeholder");
+            selectLabel.classList.add("is-placeholder");
+            selectRoot.title = "Select extra CSV files";
         } else {
-            selectLabel.textContent = arr.join(", ");
-            selectLabel.classList.remove("p-placeholder");
+            const joined = arr.join(", ");
+            selectLabel.textContent = joined;
+            selectLabel.classList.remove("is-placeholder");
+            selectRoot.title = joined;
         }
     };
 
@@ -420,10 +410,7 @@ function createMultiSelectDropdown(initialValue, getAvailableOptions, onChange) 
 
         if (allOptions.length === 0) {
             const emptyLi = document.createElement("li");
-            emptyLi.className = "p-select-option p-disabled p-select-empty-message";
-            emptyLi.style.padding = "0.5rem 0.75rem";
-            emptyLi.style.opacity = "0.6";
-            emptyLi.style.fontStyle = "italic";
+            emptyLi.className = "ac-settings-select-empty";
             emptyLi.textContent = "No extra CSV files available in tags/";
             listUl.appendChild(emptyLi);
             return;
@@ -433,28 +420,16 @@ function createMultiSelectDropdown(initialValue, getAvailableOptions, onChange) 
             const isChecked = selectedSet.has(opt);
             const li = document.createElement("li");
             li.className = isChecked
-                ? "p-select-option p-select-option-selected p-focus flex items-center gap-2 cursor-pointer select-none"
-                : "p-select-option flex items-center gap-2 cursor-pointer select-none";
+                ? "ac-settings-select-option is-selected"
+                : "ac-settings-select-option";
             li.setAttribute("role", "option");
             li.setAttribute("aria-label", opt);
             li.setAttribute("aria-selected", isChecked ? "true" : "false");
-            li.setAttribute("data-p-selected", isChecked ? "true" : "false");
-            li.setAttribute("data-pc-section", "option");
 
-            const checkboxBox = document.createElement("div");
-            checkboxBox.className = "p-checkbox p-component shrink-0 pointer-events-none";
-            checkboxBox.setAttribute("data-pc-section", "checkbox");
-
-            const checkboxInner = document.createElement("div");
+            const checkboxInner = document.createElement("span");
             checkboxInner.className = isChecked
-                ? "p-checkbox-box p-highlight"
-                : "p-checkbox-box border border-interface-stroke";
-            checkboxInner.style.width = "14px";
-            checkboxInner.style.height = "14px";
-            checkboxInner.style.borderRadius = "3px";
-            checkboxInner.style.display = "flex";
-            checkboxInner.style.alignItems = "center";
-            checkboxInner.style.justifyContent = "center";
+                ? "ac-settings-checkbox is-checked"
+                : "ac-settings-checkbox";
 
             if (isChecked) {
                 const checkSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -462,7 +437,6 @@ function createMultiSelectDropdown(initialValue, getAvailableOptions, onChange) 
                 checkSvg.setAttribute("height", "8");
                 checkSvg.setAttribute("viewBox", "0 0 14 10");
                 checkSvg.setAttribute("fill", "none");
-                checkSvg.setAttribute("class", "p-icon p-checkbox-icon");
                 checkSvg.setAttribute("aria-hidden", "true");
                 const checkPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
                 checkPath.setAttribute("d", "M4.75 8.125L1.375 4.75L0.25 5.875L4.75 10.375L13.75 1.375L12.625 0.25L4.75 8.125Z");
@@ -471,14 +445,12 @@ function createMultiSelectDropdown(initialValue, getAvailableOptions, onChange) 
                 checkboxInner.appendChild(checkSvg);
             }
 
-            checkboxBox.appendChild(checkboxInner);
-
             const optLabel = document.createElement("span");
-            optLabel.className = "p-select-option-label truncate flex-1";
-            optLabel.setAttribute("data-pc-section", "optionlabel");
+            optLabel.className = "ac-settings-select-option-label";
             optLabel.textContent = opt;
+            optLabel.title = opt;
 
-            li.appendChild(checkboxBox);
+            li.appendChild(checkboxInner);
             li.appendChild(optLabel);
 
             li.addEventListener("click", (e) => {
@@ -503,13 +475,15 @@ function createMultiSelectDropdown(initialValue, getAvailableOptions, onChange) 
         isOpen = true;
         renderOptions();
         overlayPanel.style.display = "block";
-        selectRoot.classList.add("p-inputwrapper-focus", "p-select-open");
+        selectRoot.setAttribute("aria-expanded", "true");
+        selectRoot.setAttribute("data-state", "open");
     };
 
     const closeDropdown = () => {
         isOpen = false;
         overlayPanel.style.display = "none";
-        selectRoot.classList.remove("p-inputwrapper-focus", "p-select-open");
+        selectRoot.setAttribute("aria-expanded", "false");
+        selectRoot.setAttribute("data-state", "closed");
     };
 
     selectRoot.addEventListener("click", (e) => {
@@ -548,15 +522,11 @@ export function registerSettings(app) {
         tooltip: "Comma-separated list of node type full names or keywords to prioritize Autocomplete++ on (suppressing conflicting built-in popups on those specific nodes).",
         type: () => {
             const container = document.createElement("div");
-            container.className = "flex w-full flex-col gap-1.5";
-            container.style.width = "100%";
-            container.style.minWidth = "220px";
+            container.className = "ac-settings-textarea-wrap";
 
             const textarea = document.createElement("textarea");
-            textarea.className = "w-full rounded-md border border-interface-stroke bg-base-background p-2 text-sm text-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-border-default resize-y";
+            textarea.className = "ac-settings-textarea";
             textarea.rows = 3;
-            textarea.style.fontFamily = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
-            textarea.style.fontSize = "12px";
             textarea.placeholder = "e.g. CustomPromptNode, PresetTextNode...";
             textarea.value = settingValues.overrideNodeTypes || "";
 
@@ -583,15 +553,11 @@ export function registerSettings(app) {
         tooltip: "Comma-separated list of node type full names or keywords where autocomplete is disabled.",
         type: () => {
             const container = document.createElement("div");
-            container.className = "flex w-full flex-col gap-1.5";
-            container.style.width = "100%";
-            container.style.minWidth = "220px";
+            container.className = "ac-settings-textarea-wrap";
 
             const textarea = document.createElement("textarea");
-            textarea.className = "w-full rounded-md border border-interface-stroke bg-base-background p-2 text-sm text-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-border-default resize-y";
+            textarea.className = "ac-settings-textarea";
             textarea.rows = 3;
-            textarea.style.fontFamily = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
-            textarea.style.fontSize = "12px";
             textarea.placeholder = "e.g. Note, PrimitiveNode...";
             textarea.value = settingValues.ignoredNodeTypes ?? "";
 
@@ -661,7 +627,7 @@ export function registerSettings(app) {
 
             const tabText = document.createElement("span");
             tabText.textContent = "Tab";
-            tabText.className = "text-sm text-muted select-none";
+            tabText.className = "ac-settings-sublabel";
 
             const tabSwitch = createToggleSwitch(settingValues.keyAcceptTab, (checked) => {
                 settingValues.keyAcceptTab = checked;
@@ -680,7 +646,7 @@ export function registerSettings(app) {
 
             const enterText = document.createElement("span");
             enterText.textContent = "Enter";
-            enterText.className = "text-sm text-muted select-none";
+            enterText.className = "ac-settings-sublabel";
 
             const enterSwitch = createToggleSwitch(settingValues.keyAcceptEnter, (checked) => {
                 settingValues.keyAcceptEnter = checked;
@@ -854,15 +820,11 @@ export function registerSettings(app) {
         tooltip: "Comma-separated list of tags to exempt from underscore replacement. Preserves literal underscores during both autocomplete insertion and prompt auto-formatting (e.g. custom_style, special_tag).",
         type: () => {
             const container = document.createElement("div");
-            container.className = "flex w-full flex-col gap-1.5";
-            container.style.width = "100%";
-            container.style.minWidth = "220px";
+            container.className = "ac-settings-textarea-wrap";
 
             const textarea = document.createElement("textarea");
-            textarea.className = "w-full rounded-md border border-interface-stroke bg-base-background p-2 text-sm text-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-border-default resize-y";
+            textarea.className = "ac-settings-textarea";
             textarea.rows = 3;
-            textarea.style.fontFamily = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
-            textarea.style.fontSize = "12px";
             textarea.placeholder = "e.g. custom_style_v1, special_tag...";
             textarea.value = settingValues.formatKeepUnderscoresList || "";
             textarea.dataset.acKeepUnderscores = "true";
@@ -901,7 +863,7 @@ export function registerSettings(app) {
 
                 const textSpan = document.createElement("span");
                 textSpan.textContent = label;
-                textSpan.className = "text-sm text-muted select-none";
+                textSpan.className = "ac-settings-sublabel";
 
                 const sw = createToggleSwitch(initialVal, onToggle);
                 textSpan.addEventListener("click", () => sw.click());
@@ -1044,238 +1006,6 @@ export function registerSettings(app) {
         }
     });
 
-    const RESTORE_CHOICES_NOTICE_FULL = "Full keeps the network observer active to maximize compatibility with third-party imports. DevTools may attribute unrelated requests to prompt-expander.js, which can complicate debugging.";
-    const RESTORE_CHOICES_NOTICE_LITE = "Lite observes network responses only during detected PNG or workflow imports. It reduces DevTools source attribution issues but may miss delayed or non-standard third-party imports.";
-
-    let restoreChoicesNoticeElement = null;
-
-    const findSettingRow = (element) => {
-        if (!element) return null;
-        const row = element.closest("tr") ||
-                    element.closest(".p-field") ||
-                    element.closest(".comfy-settings-row") ||
-                    element.closest(".p-formgrid > div") ||
-                    element.closest(".settings-item");
-        if (row) return row;
-
-        let curr = element;
-        while (curr && curr !== document.body) {
-            if (curr.parentElement && (
-                curr.parentElement.tagName === "TBODY" ||
-                curr.parentElement.classList.contains("p-formgrid") ||
-                curr.parentElement.classList.contains("settings-items")
-            )) {
-                return curr;
-            }
-            curr = curr.parentElement;
-        }
-        return element.parentElement;
-    };
-
-    const updateRestoreChoicesNoticeText = (mode) => {
-        if (!restoreChoicesNoticeElement) return;
-        const currentMode = mode || settingValues.restoreChoicesInterceptionMode;
-        restoreChoicesNoticeElement.textContent = currentMode === "Full"
-            ? RESTORE_CHOICES_NOTICE_FULL
-            : RESTORE_CHOICES_NOTICE_LITE;
-    };
-
-    const findRestoreChoicesNoticeRow = () => {
-        if (restoreChoicesNoticeElement) {
-            const row = findSettingRow(restoreChoicesNoticeElement);
-            if (row) return row;
-        }
-        const settingId = id + ".RestoreChoicesNotice";
-        try {
-            const el = document.getElementById(settingId) ||
-                       document.querySelector(`[id="${CSS.escape(settingId)}"]`) ||
-                       document.querySelector(`[data-setting-id="${settingId}"]`);
-            if (el) {
-                const row = findSettingRow(el);
-                if (row) return row;
-            }
-        } catch (_) {}
-        return null;
-    };
-
-    const findModeLabelElement = () => {
-        const settingId = id + ".RestoreChoicesInterceptionMode";
-        try {
-            const byFor = document.querySelector(`label[for="${CSS.escape(settingId)}"]`);
-            if (byFor) return byFor;
-        } catch (_) {}
-
-        const candidates = document.querySelectorAll("label, span, p, td, div");
-        for (const el of candidates) {
-            if (el.textContent && el.textContent.trim() === "PNG Import Interception Mode") {
-                let childMatch = null;
-                for (const child of el.children) {
-                    if (child.textContent && child.textContent.trim() === "PNG Import Interception Mode") {
-                        childMatch = child;
-                        break;
-                    }
-                }
-                return childMatch || el;
-            }
-        }
-        return null;
-    };
-
-    const findModeControlElement = () => {
-        const settingId = id + ".RestoreChoicesInterceptionMode";
-        try {
-            const el = document.getElementById(settingId) ||
-                       document.querySelector(`[id="${CSS.escape(settingId)}"]`) ||
-                       document.querySelector(`[data-setting-id="${settingId}"]`);
-            if (el) return el;
-        } catch (_) {}
-        return null;
-    };
-
-    const getLowestCommonAncestor = (el1, el2) => {
-        if (!el1 || !el2) return el1 || el2;
-        const ancestors = new Set();
-        let curr1 = el1;
-        while (curr1 && curr1 !== document.body) {
-            ancestors.add(curr1);
-            curr1 = curr1.parentElement;
-        }
-        let curr2 = el2;
-        while (curr2 && curr2 !== document.body) {
-            if (ancestors.has(curr2)) {
-                return curr2;
-            }
-            curr2 = curr2.parentElement;
-        }
-        return null;
-    };
-
-    const findRestoreChoicesModeRow = () => {
-        const controlEl = findModeControlElement();
-        const labelEl = findModeLabelElement();
-
-        if (controlEl && labelEl) {
-            const lca = getLowestCommonAncestor(controlEl, labelEl);
-            if (lca && lca !== document.body && !lca.classList.contains("comfy-modal-content")) {
-                return lca;
-            }
-        }
-
-        if (controlEl) {
-            const row = findSettingRow(controlEl);
-            if (row) return row;
-        }
-
-        if (labelEl) {
-            const row = findSettingRow(labelEl);
-            if (row) return row;
-        }
-
-        const noticeRow = findRestoreChoicesNoticeRow();
-        if (noticeRow) {
-            if (noticeRow.previousElementSibling) return noticeRow.previousElementSibling;
-            if (noticeRow.nextElementSibling) return noticeRow.nextElementSibling;
-        }
-
-        return null;
-    };
-
-    const syncRestoreChoicesVisibility = (forcedState) => {
-        const enabled = (forcedState !== undefined) ? !!forcedState : !!settingValues.restoreChoicesOnPngImport;
-        const modeRow = findRestoreChoicesModeRow();
-        const noticeRow = findRestoreChoicesNoticeRow();
-        const modeLabel = findModeLabelElement();
-        const modeControl = findModeControlElement();
-
-        if (modeRow) {
-            modeRow.style.display = enabled ? "" : "none";
-        }
-        if (modeLabel) {
-            modeLabel.style.display = enabled ? "" : "none";
-            const labelParent = modeLabel.parentElement;
-            if (labelParent && labelParent !== modeRow && labelParent !== document.body) {
-                if (labelParent.querySelectorAll("input, select, textarea, button").length === 0) {
-                    labelParent.style.display = enabled ? "" : "none";
-                }
-            }
-        }
-        if (modeControl) {
-            modeControl.style.display = enabled ? "" : "none";
-        }
-        if (noticeRow) {
-            noticeRow.style.display = enabled ? "" : "none";
-        }
-    };
-
-    const scheduleSyncRestoreChoicesVisibility = () => {
-        requestAnimationFrame(() => syncRestoreChoicesVisibility());
-        setTimeout(() => syncRestoreChoicesVisibility(), 50);
-        setTimeout(() => syncRestoreChoicesVisibility(), 150);
-    };
-
-    window.addEventListener("autocomplete-restore-choices-changed", () => {
-        syncRestoreChoicesVisibility();
-        updateRestoreChoicesNoticeText();
-    });
-
-    if (app?.ui?.settings && typeof app.ui.settings.show === "function" && !app.ui.settings.__restoreChoicesHooked) {
-        app.ui.settings.__restoreChoicesHooked = true;
-        const origShow = app.ui.settings.show;
-        app.ui.settings.show = function () {
-            const res = origShow.apply(this, arguments);
-            scheduleSyncRestoreChoicesVisibility();
-            return res;
-        };
-    }
-
-    document.addEventListener("click", (e) => {
-        if (e.target && e.target.closest && e.target.closest(".comfy-modal, .p-dialog, #comfy-settings-dialog, .comfy-settings")) {
-            scheduleSyncRestoreChoicesVisibility();
-        }
-    }, { passive: true });
-
-    app.ui.settings.addSetting({
-        id: id + ".RestoreChoicesNotice",
-        name: "",
-        type: () => {
-            const notice = document.createElement("div");
-            notice.className = "text-sm text-muted";
-            Object.assign(notice.style, {
-                border: "1px solid rgba(239, 68, 68, 0.6)",
-                backgroundColor: "rgba(239, 68, 68, 0.06)",
-                borderRadius: "8px",
-                padding: "8px 10px",
-                maxWidth: "360px"
-            });
-            notice.textContent = settingValues.restoreChoicesInterceptionMode === "Full"
-                ? RESTORE_CHOICES_NOTICE_FULL
-                : RESTORE_CHOICES_NOTICE_LITE;
-            restoreChoicesNoticeElement = notice;
-
-            scheduleSyncRestoreChoicesVisibility();
-
-            return notice;
-        },
-        defaultValue: "",
-        category: [name, "Wildcards & Dynamic Prompts", "Restore Choices Notice"]
-    });
-
-    app.ui.settings.addSetting({
-        id: id + ".RestoreChoicesInterceptionMode",
-        name: "PNG Import Interception Mode",
-        tooltip: "Lite observes fetch requests during an import session and may miss delayed third-party imports. Full keeps the observer active for broader compatibility.",
-        type: "combo",
-        options: ["Lite", "Full"],
-        defaultValue: settingValues.restoreChoicesInterceptionMode,
-        category: [name, "Wildcards & Dynamic Prompts", "PNG Import Interception Mode"],
-        onChange: (newVal) => {
-            settingValues.restoreChoicesInterceptionMode = newVal === "Full" ? "Full" : "Lite";
-            persistSetting("RestoreChoicesInterceptionMode", settingValues.restoreChoicesInterceptionMode);
-            window.dispatchEvent(new Event("autocomplete-restore-choices-changed"));
-            updateRestoreChoicesNoticeText(settingValues.restoreChoicesInterceptionMode);
-        }
-    });
-
     app.ui.settings.addSetting({
         id: id + ".RestoreChoicesOnPngImport",
         name: "Restore Choices on PNG Import (Experimental)",
@@ -1288,7 +1018,6 @@ export function registerSettings(app) {
             settingValues.restoreChoicesOnPngImport = enabled;
             persistSetting("RestoreChoicesOnPngImport", enabled);
             window.dispatchEvent(new Event("autocomplete-restore-choices-changed"));
-            syncRestoreChoicesVisibility(enabled);
         }
     });
 
@@ -1503,7 +1232,7 @@ export function registerSettings(app) {
 
                 const textSpan = document.createElement("span");
                 textSpan.textContent = label;
-                textSpan.className = "text-sm text-muted select-none";
+                textSpan.className = "ac-settings-sublabel";
 
                 const sw = createToggleSwitch(initialVal, onToggle);
                 textSpan.addEventListener("click", () => sw.click());

@@ -1,199 +1,676 @@
 import { app } from "/scripts/app.js";
 import { api } from "/scripts/api.js";
 import { settingValues, logDebug } from "./settings.js";
-import { getActiveControllerNode } from "./main.js";
+import { getActiveControllerNode, getAppGraph } from "./main.js";
 
-// In-memory cache for all wildcard files: Map<string, string[]>
 export const wildcardContentMap = new Map();
 
-// Sequential index tracker for wildcards in Sequential Mode: Map<string, number>
 const sequentialIndexMap = new Map();
 
-// Structured snapshot of the last execution for "Keep Last Choice" mode
 let lastExecutionSnapshot = {
     masterSeed: null,
-    dpMap: new Map(), // "dp:innerContent" -> resolvedText
-    wcMap: new Map(),  // "wc:cleanName" -> resolvedText
-    nodeExactMatches: new Map() // "nodeId:inputKey" -> { template, executed }
+    dpMap: new Map(),
+    wcMap: new Map(),
+    nodeExactMatches: new Map()
 };
 
+const PROMPT_CACHE_MAX_ENTRIES = 24;
+const RECENT_PNG_BLOBS_MAX = 5;
+const MAX_PNG_PARSE_BYTES = 64 * 1024 * 1024;
+const MAX_TEXT_INSPECT_LENGTH = 16 * 1024 * 1024;
+const LOCAL_FILE_PARSE_WAIT_MS = 400;
+const ESC_LBRACE_TOKEN = "\uE000";
+const ESC_RBRACE_TOKEN = "\uE001";
+const ESC_DBLUND_TOKEN = "\uE002";
+
 let importedPngSnapshot = null;
-let pendingImportedPrompt = null;
-let pendingImportedPromptPromise = null;
-let pendingPromptResolver = null;
-let originalFetch = null;
-let isFetchHooked = false;
-let activeSessionId = 0;
-let lastSessionStartTime = 0;
-let sessionIdleTimer = null;
-let sessionTotalTimer = null;
-let restoreInterceptionReady = false;
+let pendingLocalFile = null;
+let pendingLocalPrompt = null;
+let pendingLocalWorkflow = null;
+let pendingLocalTimestamp = 0;
+let pendingLocalParsed = false;
+let pendingLocalFileParsePromise = null;
+let pendingLocalFileParseId = 0;
+
+// LRU cache keyed by workflow exact signature, holding observed { exactKey, templateKey, masterSeed, prompt }
+const observedWorkflowPromptCache = new Map();
+const recentPngBlobs = [];
+let parsedPngBlobs = new WeakSet();
+
+let restoreObserverReady = false;
+const originalResponseMethods = {
+    json: null,
+    text: null,
+    arrayBuffer: null,
+    bytes: null,
+    blob: null
+};
+const wrappedResponseMethods = {
+    json: null,
+    text: null,
+    arrayBuffer: null,
+    bytes: null,
+    blob: null
+};
+const installedResponseMethods = {
+    json: false,
+    text: false,
+    arrayBuffer: false,
+    bytes: false,
+    blob: false
+};
+
+const RESPONSE_WRAPPER_KEYS = [
+    "data", "metadata", "meta", "info", "pnginfo", "png_info",
+    "parameters", "result", "item", "image", "file", "workflow_data",
+    "comfy", "items", "images", "files", "list", "history", "records", "jobs"
+];
 
 function restoreChoicesEnabled() {
     return !!settingValues.restoreChoicesOnPngImport;
 }
 
-function hookFetchInterceptor() {
-    if (isFetchHooked || typeof window === "undefined") return;
-    originalFetch = window.fetch;
-    window.fetch = function (...args) {
-        if (restoreChoicesEnabled() && settingValues.restoreChoicesInterceptionMode === "Lite") {
-            touchRestoreImportSession(3000);
-        }
-        const result = originalFetch.apply(this, args);
-        if (!restoreChoicesEnabled()) return result;
+function fnv1aHash(str) {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    for (let i = 0; i < str.length; i++) {
+        const c = str.charCodeAt(i);
+        h1 ^= c;
+        h1 = Math.imul(h1, 0x01000193);
+        h2 ^= c;
+        h2 = Math.imul(h2, 0x85ebca6b);
+    }
+    return (h1 >>> 0).toString(36) + ":" + (h2 >>> 0).toString(36);
+}
 
-        const currentSessionId = activeSessionId;
-        result.then((res) => {
-            if (!res || !res.ok) return;
-            if (settingValues.restoreChoicesInterceptionMode === "Lite" && currentSessionId !== activeSessionId) return;
-
-            const ct = res.headers?.get("content-type") || "";
-            const url = typeof args[0] === "string" ? args[0] : (args[0]?.url || "");
-            if (ct.includes("json") || (!ct && !/\.(png|jpe?g|webp|gif|svg|css|js|woff2?|bin)(\?.*)?$/i.test(url))) {
-                let clonedJsonPromise = null;
+function parseJsonObject(val) {
+    if (!val) return null;
+    if (typeof val === "object") {
+        return Array.isArray(val) ? null : val;
+    }
+    if (typeof val === "string") {
+        const trimmed = val.trim();
+        if (!trimmed.startsWith("{")) return null;
+        try {
+            const parsed = JSON.parse(trimmed);
+            return (parsed && typeof parsed === "object" && !Array.isArray(parsed)) ? parsed : null;
+        } catch (_) {
+            if (trimmed.includes("NaN")) {
                 try {
-                    clonedJsonPromise = res.clone().json();
+                    const sanitized = trimmed.replace(/:\s*NaN\b/g, ": null");
+                    const parsed = JSON.parse(sanitized);
+                    return (parsed && typeof parsed === "object" && !Array.isArray(parsed)) ? parsed : null;
                 } catch (_) {}
-                if (!clonedJsonPromise) return;
+            }
+            return null;
+        }
+    }
+    return null;
+}
 
-                clonedJsonPromise.then((data) => {
-                    if (settingValues.restoreChoicesInterceptionMode === "Lite" && currentSessionId !== activeSessionId) return;
-                    if (!restoreChoicesEnabled()) return;
-                    if (data && data.workflow && data.prompt) {
-                        try {
-                            const parsed = typeof data.prompt === "string" ? JSON.parse(data.prompt) : data.prompt;
-                            if (parsed && typeof parsed === "object") {
-                                pendingImportedPrompt = parsed;
-                                if (pendingPromptResolver) {
-                                    pendingPromptResolver(parsed);
-                                    pendingPromptResolver = null;
+function isValidExecutionPrompt(obj) {
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false;
+    const keys = Object.keys(obj);
+    if (keys.length === 0) return false;
+    const checkLimit = Math.min(keys.length, 20);
+    for (let i = 0; i < checkLimit; i++) {
+        const entry = obj[keys[i]];
+        if (
+            entry &&
+            typeof entry === "object" &&
+            !Array.isArray(entry) &&
+            typeof entry.class_type === "string" &&
+            entry.inputs &&
+            typeof entry.inputs === "object" &&
+            !Array.isArray(entry.inputs)
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function collectWorkflowNodesForSignature(workflow) {
+    const collected = [];
+    if (Array.isArray(workflow?.nodes)) {
+        for (const node of workflow.nodes) {
+            if (node && node.id !== undefined) {
+                collected.push({ key: String(node.id), node });
+            }
+        }
+    }
+    const subgraphs = workflow?.definitions?.subgraphs;
+    if (Array.isArray(subgraphs)) {
+        for (const sg of subgraphs) {
+            if (!sg || !Array.isArray(sg.nodes)) continue;
+            const sgPrefix = sg.id !== undefined ? String(sg.id) : "sg";
+            for (const node of sg.nodes) {
+                if (node && node.id !== undefined) {
+                    collected.push({ key: `${sgPrefix}:${node.id}`, node });
+                }
+            }
+        }
+    }
+    collected.sort((a, b) => (a.key < b.key ? -1 : (a.key > b.key ? 1 : 0)));
+    return collected;
+}
+
+function buildWorkflowSignature(workflow) {
+    if (!workflow || typeof workflow !== "object") {
+        return { hasTemplates: false };
+    }
+    const nodes = collectWorkflowNodesForSignature(workflow);
+    if (nodes.length === 0) {
+        return { hasTemplates: false };
+    }
+
+    const exactParts = [];
+    const templateParts = [];
+    const numberSet = new Set();
+
+    const recordValue = (nodeKey, val) => {
+        if (typeof val === "string") {
+            const norm = val.replace(/\r\n/g, "\n").trim();
+            exactParts.push(`s:${norm}`);
+            if (norm.includes("{") || norm.includes("__")) {
+                templateParts.push(`${nodeKey}:${norm}`);
+            } else if (/^-?\d+$/.test(norm)) {
+                numberSet.add(norm);
+            }
+        } else if (typeof val === "number" && Number.isFinite(val)) {
+            const s = String(val);
+            exactParts.push(`n:${s}`);
+            numberSet.add(s);
+        } else if (typeof val === "boolean") {
+            exactParts.push(val ? "b:1" : "b:0");
+        }
+    };
+
+    for (const item of nodes) {
+        const node = item.node;
+        const typeStr = String(node.type || node.comfyClass || "");
+        exactParts.push(`#${item.key}|${typeStr}`);
+        const wv = node.widgets_values;
+        if (Array.isArray(wv)) {
+            for (let i = 0; i < wv.length; i++) {
+                recordValue(item.key, wv[i]);
+            }
+        } else if (wv && typeof wv === "object") {
+            const wKeys = Object.keys(wv).sort();
+            for (let i = 0; i < wKeys.length; i++) {
+                const k = wKeys[i];
+                exactParts.push(`k:${k}`);
+                recordValue(item.key, wv[k]);
+            }
+        }
+    }
+
+    if (templateParts.length === 0) {
+        return { hasTemplates: false };
+    }
+
+    return {
+        hasTemplates: true,
+        nodeCount: nodes.length,
+        exactKey: `${nodes.length}|${fnv1aHash(exactParts.join("\x1f"))}`,
+        templateKey: fnv1aHash(templateParts.join("\x1f")),
+        numberSet
+    };
+}
+
+function workflowsLikelyMatch(graphData, candidateWorkflow, candidatePrompt = null, precomputedSigA = null) {
+    const sigA = precomputedSigA || buildWorkflowSignature(graphData);
+    const sigB = buildWorkflowSignature(candidateWorkflow);
+    if (!sigA.hasTemplates || !sigB.hasTemplates) return false;
+    if (sigA.exactKey === sigB.exactKey) return true;
+    if (sigA.templateKey !== sigB.templateKey) return false;
+    if (candidatePrompt) {
+        const candidateSeed = extractMasterSeed(candidatePrompt);
+        if (candidateSeed !== null && candidateSeed !== undefined) {
+            return sigA.numberSet.has(String(candidateSeed));
+        }
+    }
+    return false;
+}
+
+function cacheWorkflowPrompt(workflow, prompt) {
+    const wfObj = parseJsonObject(workflow);
+    const promptObj = parseJsonObject(prompt);
+    if (!wfObj || !isValidExecutionPrompt(promptObj)) return false;
+
+    const sig = buildWorkflowSignature(wfObj);
+    if (!sig.hasTemplates) return false;
+
+    if (observedWorkflowPromptCache.has(sig.exactKey)) {
+        observedWorkflowPromptCache.delete(sig.exactKey);
+    }
+    observedWorkflowPromptCache.set(sig.exactKey, {
+        exactKey: sig.exactKey,
+        templateKey: sig.templateKey,
+        masterSeed: extractMasterSeed(promptObj),
+        prompt: promptObj
+    });
+
+    while (observedWorkflowPromptCache.size > PROMPT_CACHE_MAX_ENTRIES) {
+        const oldestKey = observedWorkflowPromptCache.keys().next().value;
+        observedWorkflowPromptCache.delete(oldestKey);
+    }
+    return true;
+}
+
+function findMatchingObservedPrompt(graphData, precomputedSig = null) {
+    const sig = precomputedSig || buildWorkflowSignature(graphData);
+    if (!sig.hasTemplates || observedWorkflowPromptCache.size === 0) return null;
+
+    const exactHit = observedWorkflowPromptCache.get(sig.exactKey);
+    if (exactHit) {
+        observedWorkflowPromptCache.delete(sig.exactKey);
+        observedWorkflowPromptCache.set(sig.exactKey, exactHit);
+        return exactHit.prompt;
+    }
+
+    const entries = Array.from(observedWorkflowPromptCache.values());
+    for (let i = entries.length - 1; i >= 0; i--) {
+        const entry = entries[i];
+        if (entry.templateKey !== sig.templateKey) continue;
+        if (entry.masterSeed !== null && entry.masterSeed !== undefined && sig.numberSet.has(String(entry.masterSeed))) {
+            return entry.prompt;
+        }
+    }
+    return null;
+}
+
+function extractHistoryEntryPair(entry) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+    if (!Array.isArray(entry.prompt) || entry.prompt.length < 4) return null;
+    const queueNum = typeof entry.prompt[0] === "number" ? entry.prompt[0] : 0;
+    const promptObj = parseJsonObject(entry.prompt[2]);
+    if (!isValidExecutionPrompt(promptObj)) return null;
+    const extraData = entry.prompt[3];
+    const wfObj = parseJsonObject(extraData?.extra_pnginfo?.workflow || extraData?.workflow);
+    if (!wfObj || !Array.isArray(wfObj.nodes)) return null;
+    return { queueNum, workflow: wfObj, prompt: promptObj };
+}
+
+function indexWorkflowPromptFromData(data, depth = 0, visited = new Set()) {
+    if (!data || typeof data !== "object" || depth > 3) return;
+    if (visited.has(data)) return;
+    visited.add(data);
+
+    if (Array.isArray(data)) {
+        if (data.length <= 50) {
+            for (let i = 0; i < data.length; i++) {
+                indexWorkflowPromptFromData(data[i], depth + 1, visited);
+            }
+        } else {
+            for (let i = 0; i < 25; i++) {
+                indexWorkflowPromptFromData(data[i], depth + 1, visited);
+            }
+            for (let i = data.length - 25; i < data.length; i++) {
+                indexWorkflowPromptFromData(data[i], depth + 1, visited);
+            }
+        }
+        return;
+    }
+
+    if (data.prompt !== undefined && !Array.isArray(data.prompt)) {
+        const wfCandidate = data.workflow !== undefined
+            ? data.workflow
+            : (data.extra_data?.extra_pnginfo?.workflow ?? data.extra_data?.workflow ?? data.extra_pnginfo?.workflow);
+        if (wfCandidate !== undefined) {
+            cacheWorkflowPrompt(wfCandidate, data.prompt);
+        }
+    }
+
+    const directHistory = extractHistoryEntryPair(data);
+    if (directHistory) {
+        cacheWorkflowPrompt(directHistory.workflow, directHistory.prompt);
+        return;
+    }
+
+    if (depth <= 1) {
+        const keys = Object.keys(data);
+        if (keys.length > 0) {
+            // Probe head and tail keys to detect ComfyUI /history maps without scanning giant non-history objects
+            let looksLikeHistoryMap = false;
+            const probeIndices = [0, 1, 2, keys.length - 1, keys.length - 2];
+            for (let i = 0; i < probeIndices.length; i++) {
+                const idx = probeIndices[i];
+                if (idx >= 0 && idx < keys.length && extractHistoryEntryPair(data[keys[idx]])) {
+                    looksLikeHistoryMap = true;
+                    break;
+                }
+            }
+            if (looksLikeHistoryMap) {
+                const historyPairs = [];
+                const firstPair = extractHistoryEntryPair(data[keys[0]]);
+                const lastPair = extractHistoryEntryPair(data[keys[keys.length - 1]]);
+                const newestFirst = !!(firstPair && lastPair && firstPair.queueNum > lastPair.queueNum);
+                const scanStart = newestFirst ? 0 : Math.max(0, keys.length - 250);
+                const scanEnd = newestFirst ? Math.min(keys.length, 250) : keys.length;
+                for (let i = scanStart; i < scanEnd; i++) {
+                    const pair = extractHistoryEntryPair(data[keys[i]]);
+                    if (pair) historyPairs.push(pair);
+                }
+                if (historyPairs.length > 0) {
+                    historyPairs.sort((a, b) => b.queueNum - a.queueNum);
+                    const selected = [];
+                    for (let i = 0; i < historyPairs.length && selected.length < PROMPT_CACHE_MAX_ENTRIES; i++) {
+                        const sig = buildWorkflowSignature(historyPairs[i].workflow);
+                        if (sig.hasTemplates) {
+                            selected.push(historyPairs[i]);
+                        }
+                    }
+                    for (let i = selected.length - 1; i >= 0; i--) {
+                        cacheWorkflowPrompt(selected[i].workflow, selected[i].prompt);
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    for (let i = 0; i < RESPONSE_WRAPPER_KEYS.length; i++) {
+        const k = RESPONSE_WRAPPER_KEYS[i];
+        const v = data[k];
+        if (!v) continue;
+        if (typeof v === "object") {
+            indexWorkflowPromptFromData(v, depth + 1, visited);
+        } else if (typeof v === "string") {
+            const trimmed = v.trim();
+            if ((trimmed.startsWith("{") || trimmed.startsWith("[")) && trimmed.length <= MAX_TEXT_INSPECT_LENGTH) {
+                if (trimmed.includes('"workflow') && trimmed.includes('"prompt')) {
+                    try {
+                        const parsed = JSON.parse(trimmed);
+                        if (parsed && typeof parsed === "object") {
+                            indexWorkflowPromptFromData(parsed, depth + 1, visited);
+                        }
+                    } catch (_) {}
+                }
+            }
+        }
+    }
+}
+
+function shouldSkipResponseUrl(url) {
+    if (!url || typeof url !== "string") return false;
+    let pathname = url;
+    try {
+        if (url.includes("://")) {
+            pathname = new URL(url).pathname;
+        } else {
+            const qIdx = url.indexOf("?");
+            pathname = qIdx >= 0 ? url.slice(0, qIdx) : url;
+        }
+    } catch (_) {}
+    const lower = pathname.toLowerCase();
+    return (
+        lower === "/object_info" ||
+        lower.startsWith("/object_info/") ||
+        lower === "/api/object_info" ||
+        lower.startsWith("/api/object_info/") ||
+        lower === "/embeddings" ||
+        lower === "/api/embeddings" ||
+        lower === "/extensions" ||
+        lower === "/api/extensions" ||
+        lower === "/system_stats" ||
+        lower === "/api/system_stats" ||
+        lower === "/queue" ||
+        lower === "/api/queue" ||
+        lower === "/prompt" ||
+        lower === "/api/prompt" ||
+        lower.startsWith("/autocomplete-plus-plus/") ||
+        lower.startsWith("/autocomplete-plus/")
+    );
+}
+
+function isNonJsonTextContentType(ct) {
+    if (!ct) return false;
+    const lower = ct.toLowerCase();
+    return (
+        lower.includes("text/html") ||
+        lower.includes("text/css") ||
+        lower.includes("javascript") ||
+        lower.includes("text/csv") ||
+        lower.includes("xml") ||
+        lower.startsWith("image/") ||
+        lower.startsWith("video/") ||
+        lower.startsWith("audio/") ||
+        lower.startsWith("font/")
+    );
+}
+
+function isPotentialPngResponse(ct, url) {
+    const lowerCt = (ct || "").toLowerCase();
+    if (lowerCt.includes("image/png")) return true;
+    if (lowerCt && !lowerCt.includes("octet-stream")) return false;
+    if (!url) return true;
+    return !/\.(jpe?g|webp|gif|svg|ico|mp4|webm|mp3|wav|ogg|css|js|mjs|html?|json|txt|csv|woff2?|ttf|otf|wasm)(\?.*)?$/i.test(url);
+}
+
+function recordRecentPngBlob(blob) {
+    if (!blob || !(blob instanceof Blob)) return;
+    const existingIdx = recentPngBlobs.indexOf(blob);
+    if (existingIdx !== -1) {
+        recentPngBlobs.splice(existingIdx, 1);
+    }
+    recentPngBlobs.push(blob);
+    while (recentPngBlobs.length > RECENT_PNG_BLOBS_MAX) {
+        recentPngBlobs.shift();
+    }
+}
+
+async function flushRecentPngBlobsIntoCache() {
+    if (recentPngBlobs.length === 0) return;
+    // Drain oldest-to-newest so the most recently fetched PNG wins if two images share an exactKey
+    const batch = recentPngBlobs.splice(0, recentPngBlobs.length);
+    for (let i = 0; i < batch.length; i++) {
+        const blob = batch[i];
+        if (!blob || parsedPngBlobs.has(blob)) continue;
+        parsedPngBlobs.add(blob);
+        const meta = await parsePngMetadata(blob);
+        if (meta && meta.workflow && meta.prompt) {
+            cacheWorkflowPrompt(meta.workflow, meta.prompt);
+        }
+    }
+}
+
+function clearPendingLocalFileState() {
+    pendingLocalFileParseId++;
+    pendingLocalFile = null;
+    pendingLocalPrompt = null;
+    pendingLocalWorkflow = null;
+    pendingLocalTimestamp = 0;
+    pendingLocalParsed = false;
+    pendingLocalFileParsePromise = null;
+}
+
+// Observe Response.prototype parsing methods instead of window.fetch so DevTools Network initiator stays attributed to the real caller
+function hookResponseObserver() {
+    if (typeof Response === "undefined" || !Response.prototype) return;
+
+    if (!installedResponseMethods.json && typeof Response.prototype.json === "function") {
+        try {
+            const origJson = Response.prototype.json;
+            originalResponseMethods.json = origJson;
+            const wrappedJson = function () {
+                const promise = origJson.apply(this, arguments);
+                try {
+                    if (restoreChoicesEnabled() && this?.ok !== false && promise && typeof promise.then === "function") {
+                        const url = this?.url || "";
+                        if (!shouldSkipResponseUrl(url)) {
+                            promise.then((data) => {
+                                if (!restoreChoicesEnabled()) return;
+                                if (data && typeof data === "object") {
+                                    indexWorkflowPromptFromData(data);
                                 }
-                                if (!importedPngSnapshot && typeof app !== "undefined" && app.graph) {
+                            }).catch(() => {});
+                        }
+                    }
+                } catch (_) {}
+                return promise;
+            };
+            wrappedResponseMethods.json = wrappedJson;
+            Response.prototype.json = wrappedJson;
+            installedResponseMethods.json = true;
+        } catch (_) {}
+    }
+
+    if (!installedResponseMethods.text && typeof Response.prototype.text === "function") {
+        try {
+            const origText = Response.prototype.text;
+            originalResponseMethods.text = origText;
+            const wrappedText = function () {
+                const promise = origText.apply(this, arguments);
+                try {
+                    if (restoreChoicesEnabled() && this?.ok !== false && promise && typeof promise.then === "function") {
+                        const url = this?.url || "";
+                        const ct = this?.headers?.get ? (this.headers.get("content-type") || "") : "";
+                        if (!shouldSkipResponseUrl(url) && !isNonJsonTextContentType(ct)) {
+                            promise.then((text) => {
+                                if (!restoreChoicesEnabled() || typeof text !== "string") return;
+                                if (text.length < 30 || text.length > MAX_TEXT_INSPECT_LENGTH) return;
+                                if (text.includes('"workflow') && text.includes('"prompt')) {
                                     try {
-                                        const workflow = app.graph.serialize ? app.graph.serialize() : null;
-                                        if (workflow) {
-                                            importedPngSnapshot = extractChoicesFromWorkflowAndPrompt(workflow, parsed);
-                                            if (importedPngSnapshot) {
-                                                logDebug(`[Autocomplete++] Captured choices from imported workflow (Seed: ${importedPngSnapshot.masterSeed}, DP: ${importedPngSnapshot.dpMap.size}, WC: ${importedPngSnapshot.wcMap.size}).`);
-                                            }
+                                        const parsed = JSON.parse(text);
+                                        if (parsed && typeof parsed === "object") {
+                                            indexWorkflowPromptFromData(parsed);
                                         }
                                     } catch (_) {}
                                 }
-                                if (settingValues.restoreChoicesInterceptionMode === "Lite") {
-                                    touchRestoreImportSession(3000);
-                                }
-                            }
-                        } catch (_) {}
+                            }).catch(() => {});
+                        }
                     }
-                }).catch(() => {});
-            }
-        }).catch(() => {});
-        return result;
-    };
-    isFetchHooked = true;
+                } catch (_) {}
+                return promise;
+            };
+            wrappedResponseMethods.text = wrappedText;
+            Response.prototype.text = wrappedText;
+            installedResponseMethods.text = true;
+        } catch (_) {}
+    }
+
+    if (!installedResponseMethods.arrayBuffer && typeof Response.prototype.arrayBuffer === "function") {
+        try {
+            const origArrayBuffer = Response.prototype.arrayBuffer;
+            originalResponseMethods.arrayBuffer = origArrayBuffer;
+            const wrappedArrayBuffer = function () {
+                const promise = origArrayBuffer.apply(this, arguments);
+                try {
+                    if (restoreChoicesEnabled() && this?.ok !== false && promise && typeof promise.then === "function") {
+                        const url = this?.url || "";
+                        const ct = this?.headers?.get ? (this.headers.get("content-type") || "") : "";
+                        if (!shouldSkipResponseUrl(url) && isPotentialPngResponse(ct, url)) {
+                            promise.then((buf) => {
+                                if (!restoreChoicesEnabled() || !(buf instanceof ArrayBuffer)) return;
+                                if (buf.byteLength < 16 || buf.byteLength > MAX_PNG_PARSE_BYTES) return;
+                                const meta = parsePngChunksFromBuffer(buf);
+                                if (meta && meta.workflow && meta.prompt) {
+                                    cacheWorkflowPrompt(meta.workflow, meta.prompt);
+                                }
+                            }).catch(() => {});
+                        }
+                    }
+                } catch (_) {}
+                return promise;
+            };
+            wrappedResponseMethods.arrayBuffer = wrappedArrayBuffer;
+            Response.prototype.arrayBuffer = wrappedArrayBuffer;
+            installedResponseMethods.arrayBuffer = true;
+        } catch (_) {}
+    }
+
+    if (!installedResponseMethods.bytes && typeof Response.prototype.bytes === "function") {
+        try {
+            const origBytes = Response.prototype.bytes;
+            originalResponseMethods.bytes = origBytes;
+            const wrappedBytes = function () {
+                const promise = origBytes.apply(this, arguments);
+                try {
+                    if (restoreChoicesEnabled() && this?.ok !== false && promise && typeof promise.then === "function") {
+                        const url = this?.url || "";
+                        const ct = this?.headers?.get ? (this.headers.get("content-type") || "") : "";
+                        if (!shouldSkipResponseUrl(url) && isPotentialPngResponse(ct, url)) {
+                            promise.then((bytes) => {
+                                if (!restoreChoicesEnabled() || !ArrayBuffer.isView(bytes)) return;
+                                if (bytes.byteLength < 16 || bytes.byteLength > MAX_PNG_PARSE_BYTES) return;
+                                const meta = parsePngChunksFromBuffer(bytes);
+                                if (meta && meta.workflow && meta.prompt) {
+                                    cacheWorkflowPrompt(meta.workflow, meta.prompt);
+                                }
+                            }).catch(() => {});
+                        }
+                    }
+                } catch (_) {}
+                return promise;
+            };
+            wrappedResponseMethods.bytes = wrappedBytes;
+            Response.prototype.bytes = wrappedBytes;
+            installedResponseMethods.bytes = true;
+        } catch (_) {}
+    }
+
+    if (!installedResponseMethods.blob && typeof Response.prototype.blob === "function") {
+        try {
+            const origBlob = Response.prototype.blob;
+            originalResponseMethods.blob = origBlob;
+            const wrappedBlob = function () {
+                const promise = origBlob.apply(this, arguments);
+                try {
+                    if (restoreChoicesEnabled() && this?.ok !== false && promise && typeof promise.then === "function") {
+                        const url = this?.url || "";
+                        const ct = this?.headers?.get ? (this.headers.get("content-type") || "") : "";
+                        if (!shouldSkipResponseUrl(url) && isPotentialPngResponse(ct, url)) {
+                            promise.then((blob) => {
+                                if (!restoreChoicesEnabled() || !(blob instanceof Blob)) return;
+                                if (blob.size < 16 || blob.size > MAX_PNG_PARSE_BYTES) return;
+                                if (blob.type && blob.type !== "image/png" && blob.type !== "application/octet-stream") return;
+                                recordRecentPngBlob(blob);
+                            }).catch(() => {});
+                        }
+                    }
+                } catch (_) {}
+                return promise;
+            };
+            wrappedResponseMethods.blob = wrappedBlob;
+            Response.prototype.blob = wrappedBlob;
+            installedResponseMethods.blob = true;
+        } catch (_) {}
+    }
 }
 
-function unhookFetchInterceptor() {
-    if (!isFetchHooked || typeof window === "undefined") return;
-    if (originalFetch && window.fetch !== originalFetch) {
-        window.fetch = originalFetch;
-    }
-    isFetchHooked = false;
-}
-
-function startRestoreImportSession(source = "") {
-    if (!restoreChoicesEnabled()) return;
-    const now = Date.now();
-    if (sessionIdleTimer && (now - lastSessionStartTime < 500)) {
-        touchRestoreImportSession(8000);
-        return;
-    }
-    lastSessionStartTime = now;
-    activeSessionId++;
-    const currentSessionId = activeSessionId;
-
-    clearTimeout(sessionIdleTimer);
-    sessionIdleTimer = null;
-    clearTimeout(sessionTotalTimer);
-    sessionTotalTimer = null;
-
-    if (!pendingImportedPromptPromise || pendingImportedPrompt) {
-        pendingImportedPrompt = null;
-        pendingImportedPromptPromise = new Promise((resolve) => {
-            pendingPromptResolver = resolve;
-        });
-    }
-
-    hookFetchInterceptor();
-
-    if (settingValues.restoreChoicesInterceptionMode === "Lite") {
-        sessionIdleTimer = setTimeout(() => {
-            closeRestoreImportSession(currentSessionId);
-        }, 8000);
-        sessionTotalTimer = setTimeout(() => {
-            closeRestoreImportSession(currentSessionId);
-        }, 20000);
-    }
-}
-
-function touchRestoreImportSession(ms = 3000) {
-    if (settingValues.restoreChoicesInterceptionMode !== "Lite") return;
-    clearTimeout(sessionIdleTimer);
-    const currentSessionId = activeSessionId;
-    sessionIdleTimer = setTimeout(() => {
-        closeRestoreImportSession(currentSessionId);
-    }, ms);
-}
-
-function closeRestoreImportSession(sessionId) {
-    if (sessionId !== activeSessionId) return;
-    clearTimeout(sessionIdleTimer);
-    sessionIdleTimer = null;
-    clearTimeout(sessionTotalTimer);
-    sessionTotalTimer = null;
-
-    if (pendingPromptResolver) {
-        pendingPromptResolver(null);
-        pendingPromptResolver = null;
-    }
-
-    if (settingValues.restoreChoicesInterceptionMode === "Lite") {
-        unhookFetchInterceptor();
+function unhookResponseObserver() {
+    if (typeof Response === "undefined" || !Response.prototype) return;
+    const methods = ["json", "text", "arrayBuffer", "bytes", "blob"];
+    for (let i = 0; i < methods.length; i++) {
+        const m = methods[i];
+        if (!installedResponseMethods[m]) continue;
+        // Restore only if no other extension wrapped this method after us
+        if (Response.prototype[m] === wrappedResponseMethods[m] && originalResponseMethods[m]) {
+            try {
+                Response.prototype[m] = originalResponseMethods[m];
+                originalResponseMethods[m] = null;
+                wrappedResponseMethods[m] = null;
+                installedResponseMethods[m] = false;
+            } catch (_) {}
+        }
     }
 }
 
 export function syncRestoreChoicesInterception() {
-    if (!restoreInterceptionReady) return;
+    if (!restoreObserverReady) return;
     const enabled = restoreChoicesEnabled();
     if (!enabled) {
-        activeSessionId++;
-        clearTimeout(sessionIdleTimer);
-        sessionIdleTimer = null;
-        clearTimeout(sessionTotalTimer);
-        sessionTotalTimer = null;
         importedPngSnapshot = null;
-        pendingImportedPrompt = null;
-        pendingImportedPromptPromise = null;
-        if (pendingPromptResolver) {
-            pendingPromptResolver(null);
-            pendingPromptResolver = null;
-        }
-        unhookFetchInterceptor();
+        clearPendingLocalFileState();
+        observedWorkflowPromptCache.clear();
+        recentPngBlobs.length = 0;
+        parsedPngBlobs = new WeakSet();
+        unhookResponseObserver();
         return;
     }
 
-    if (settingValues.restoreChoicesInterceptionMode === "Full") {
-        clearTimeout(sessionIdleTimer);
-        sessionIdleTimer = null;
-        clearTimeout(sessionTotalTimer);
-        sessionTotalTimer = null;
-        hookFetchInterceptor();
-    } else {
-        if (!sessionIdleTimer && !sessionTotalTimer) {
-            unhookFetchInterceptor();
-        }
-    }
+    hookResponseObserver();
 }
 
 function createSeededRng(seed) {
@@ -225,7 +702,6 @@ export async function loadAllWildcardData() {
     }
 }
 
-// Follow link pointers e.g. ["12", 0] in promptGraph to find the underlying numeric seed
 function resolveLinkedNumber(promptGraph, value, visited = new Set()) {
     if (value === undefined || value === null) return null;
 
@@ -240,7 +716,6 @@ function resolveLinkedNumber(promptGraph, value, visited = new Set()) {
         }
     }
 
-    // Follow connection links: ["nodeId", outputIndex]
     if (Array.isArray(value) && value.length >= 1) {
         const targetNodeId = String(value[0]);
         if (visited.has(targetNodeId)) return null;
@@ -248,13 +723,12 @@ function resolveLinkedNumber(promptGraph, value, visited = new Set()) {
 
         const targetNode = promptGraph[targetNodeId];
         if (targetNode && targetNode.inputs) {
-            // If the source node is in explicit random mode (e.g. backend seed generators), do not lock onto dummy static values
+            // Skip static fallback values when source seed node is in random mode
             const mode = String(targetNode.inputs.mode || targetNode.inputs.action || "").toLowerCase();
             if (mode === "random" || mode === "randomize") {
                 return null;
             }
 
-            // Check common output value fields in source nodes (e.g. rgthree Seed, PrimitiveNode, ImpactInt, Seed Generator)
             const candidateKeys = [
                 "seed", "noise_seed", "seed_num", "seed_value", "value", "val", "seed_int", "int", "integer"
             ];
@@ -264,7 +738,6 @@ function resolveLinkedNumber(promptGraph, value, visited = new Set()) {
                     if (res !== null) return res;
                 }
             }
-            // Check any remaining values in targetNode.inputs
             for (const [_, v] of Object.entries(targetNode.inputs)) {
                 const res = resolveLinkedNumber(promptGraph, v, visited);
                 if (res !== null) return res;
@@ -275,28 +748,103 @@ function resolveLinkedNumber(promptGraph, value, visited = new Set()) {
     return null;
 }
 
-// Master Seed extraction across graph nodes
+const EXPLICIT_SEED_KEYS = ["seed", "noise_seed", "seed_num", "seed_value"];
+
+// Follow noise links (e.g. SamplerCustomAdvanced.noise -> RandomNoise) without picking unrelated numbers
+function resolveNoiseSeed(promptGraph, value, visited = new Set()) {
+    if (!Array.isArray(value) || value.length < 1) return null;
+    const targetNodeId = String(value[0]);
+    if (visited.has(targetNodeId)) return null;
+    visited.add(targetNodeId);
+
+    const targetNode = promptGraph[targetNodeId];
+    if (!targetNode || !targetNode.inputs) return null;
+
+    const mode = String(targetNode.inputs.mode || targetNode.inputs.action || "").toLowerCase();
+    if (mode === "random" || mode === "randomize") {
+        return null;
+    }
+
+    for (const k of EXPLICIT_SEED_KEYS) {
+        if (targetNode.inputs[k] !== undefined) {
+            const s = resolveLinkedNumber(promptGraph, targetNode.inputs[k], new Set(visited));
+            if (s !== null) return s;
+        }
+    }
+
+    if (Array.isArray(targetNode.inputs.noise)) {
+        return resolveNoiseSeed(promptGraph, targetNode.inputs.noise, visited);
+    }
+
+    const ctype = String(targetNode.class_type || "").toLowerCase();
+    if (ctype.includes("reroute")) {
+        for (const v of Object.values(targetNode.inputs)) {
+            if (Array.isArray(v)) {
+                const s = resolveNoiseSeed(promptGraph, v, visited);
+                if (s !== null) return s;
+            }
+        }
+    }
+
+    return null;
+}
+
+function extractSeedFromNode(promptGraph, node, includeNoise = true) {
+    if (!node || !node.inputs) return null;
+    for (const k of EXPLICIT_SEED_KEYS) {
+        if (node.inputs[k] !== undefined) {
+            const s = resolveLinkedNumber(promptGraph, node.inputs[k]);
+            if (s !== null) return s;
+        }
+    }
+    if (includeNoise && Array.isArray(node.inputs.noise)) {
+        const s = resolveNoiseSeed(promptGraph, node.inputs.noise);
+        if (s !== null) return s;
+    }
+    return null;
+}
+
 function extractMasterSeed(promptGraph) {
     if (!promptGraph || typeof promptGraph !== "object") return Math.floor(Math.random() * 2147483647);
 
     const nodeIds = Object.keys(promptGraph);
 
-    // Strategy 1: Find EmptyLatentImage node and find which Sampler consumes it directly (Pass 1)
+    // Strategy 1: Trace Empty Latent (through Reroute) to Pass 1 Sampler
     let pass1SamplerNode = null;
-    let emptyLatentNodeIds = new Set();
+    const emptyLatentNodeIds = new Set();
 
     for (const id of nodeIds) {
         const node = promptGraph[id];
         const ctype = String(node?.class_type || "").toLowerCase();
-        if (ctype.includes("emptylatent") || ctype.includes("emptysd3latent") || ctype.includes("emptyfluxlatent")) {
+        if (ctype.includes("empty") && ctype.includes("latent")) {
             emptyLatentNodeIds.add(id);
         }
     }
 
     if (emptyLatentNodeIds.size > 0) {
+        let propagated = true;
+        while (propagated) {
+            propagated = false;
+            for (const id of nodeIds) {
+                if (emptyLatentNodeIds.has(id)) continue;
+                const node = promptGraph[id];
+                const ctype = String(node?.class_type || "").toLowerCase();
+                if (!ctype.includes("reroute") || !node?.inputs) continue;
+                for (const v of Object.values(node.inputs)) {
+                    if (Array.isArray(v) && emptyLatentNodeIds.has(String(v[0]))) {
+                        emptyLatentNodeIds.add(id);
+                        propagated = true;
+                        break;
+                    }
+                }
+            }
+        }
+
         for (const id of nodeIds) {
             const node = promptGraph[id];
             if (!node || !node.inputs) continue;
+            const ctype = String(node.class_type || "").toLowerCase();
+            if (ctype.includes("reroute")) continue;
             const latentInput = node.inputs.latent_image || node.inputs.samples;
             if (Array.isArray(latentInput) && emptyLatentNodeIds.has(String(latentInput[0]))) {
                 pass1SamplerNode = node;
@@ -305,18 +853,12 @@ function extractMasterSeed(promptGraph) {
         }
     }
 
-    // Try extracting seed from Pass 1 Sampler if found
-    if (pass1SamplerNode && pass1SamplerNode.inputs) {
-        const candidateKeys = ["seed", "noise_seed", "seed_num", "seed_value", "value"];
-        for (const k of candidateKeys) {
-            if (pass1SamplerNode.inputs[k] !== undefined) {
-                const s = resolveLinkedNumber(promptGraph, pass1SamplerNode.inputs[k]);
-                if (s !== null) return s;
-            }
-        }
+    if (pass1SamplerNode) {
+        const s = extractSeedFromNode(promptGraph, pass1SamplerNode, true);
+        if (s !== null) return s;
     }
 
-    // Strategy 2: Scan any Sampler nodes in topological/ID order
+    // Strategy 2: Scan Sampler/Loader/Pipe nodes
     const samplerKeywords = ["ksampler", "sampler", "denoise", "loader", "pipe"];
     for (const id of nodeIds) {
         const node = promptGraph[id];
@@ -324,24 +866,24 @@ function extractMasterSeed(promptGraph) {
         const ctype = String(node.class_type || "").toLowerCase();
 
         if (samplerKeywords.some(kw => ctype.includes(kw))) {
-            const candidateKeys = ["seed", "noise_seed", "seed_num", "seed_value", "value"];
-            for (const k of candidateKeys) {
-                if (node.inputs[k] !== undefined) {
-                    const s = resolveLinkedNumber(promptGraph, node.inputs[k]);
-                    if (s !== null) return s;
-                }
-            }
+            const s = extractSeedFromNode(promptGraph, node, true);
+            if (s !== null) return s;
         }
     }
 
-    // Strategy 3: Scan dedicated Seed nodes (rgthree, Primitive, Impact, etc.)
+    // Strategy 3: Scan dedicated Seed/Noise nodes
     for (const id of nodeIds) {
         const node = promptGraph[id];
         if (!node || !node.inputs) continue;
         const ctype = String(node.class_type || "").toLowerCase();
 
-        if (ctype.includes("seed") || ctype.includes("primitive") || ctype.includes("integer") || ctype.includes("rgthree")) {
-            const candidateKeys = ["seed", "noise_seed", "seed_num", "value", "val"];
+        if (ctype.includes("seed") || ctype.includes("noise")) {
+            const mode = String(node.inputs.mode || node.inputs.action || "").toLowerCase();
+            if (mode === "random" || mode === "randomize") continue;
+
+            const candidateKeys = ctype.includes("seed")
+                ? [...EXPLICIT_SEED_KEYS, "value", "val"]
+                : EXPLICIT_SEED_KEYS;
             for (const k of candidateKeys) {
                 if (node.inputs[k] !== undefined) {
                     const s = resolveLinkedNumber(promptGraph, node.inputs[k]);
@@ -351,18 +893,11 @@ function extractMasterSeed(promptGraph) {
         }
     }
 
-    // Strategy 4: Fallback scan across ANY node with a field named seed/noise_seed
+    // Strategy 4: Fallback scan across any node with an explicit seed field
     for (const id of nodeIds) {
         const node = promptGraph[id];
-        if (!node || !node.inputs) continue;
-        if (node.inputs.seed !== undefined) {
-            const s = resolveLinkedNumber(promptGraph, node.inputs.seed);
-            if (s !== null) return s;
-        }
-        if (node.inputs.noise_seed !== undefined) {
-            const s = resolveLinkedNumber(promptGraph, node.inputs.noise_seed);
-            if (s !== null) return s;
-        }
+        const s = extractSeedFromNode(promptGraph, node, false);
+        if (s !== null) return s;
     }
 
     return Math.floor(Math.random() * 2147483647);
@@ -450,9 +985,7 @@ function stripAllBraces(str) {
 
 function stripComments(text) {
     if (!text || typeof text !== "string") return text;
-    // 1. Strip block comments: /* ... */ and /** ... **/
     let s = text.replace(/\/\*[\s\S]*?\*\//g, "");
-    // 2. Strip single-line comments: // ...
     return s.replace(/\/\/.*$/gm, "");
 }
 
@@ -480,60 +1013,270 @@ function parseChoices(rawChoicesStr) {
     return choices;
 }
 
-async function parsePngMetadata(file) {
-    if (!file || !(file instanceof Blob)) return null;
+function parsePngChunksFromBuffer(bufferOrView) {
+    if (!bufferOrView) return null;
+    let baseBuffer = null;
+    let baseOffset = 0;
+    let totalLength = 0;
+
+    if (bufferOrView instanceof ArrayBuffer) {
+        baseBuffer = bufferOrView;
+        baseOffset = 0;
+        totalLength = bufferOrView.byteLength;
+    } else if (ArrayBuffer.isView(bufferOrView)) {
+        baseBuffer = bufferOrView.buffer;
+        baseOffset = bufferOrView.byteOffset;
+        totalLength = bufferOrView.byteLength;
+    } else {
+        return null;
+    }
+
+    if (totalLength < 16 || totalLength > MAX_PNG_PARSE_BYTES) {
+        return null;
+    }
     try {
-        const buffer = await file.arrayBuffer();
-        const view = new DataView(buffer);
+        const view = new DataView(baseBuffer, baseOffset, totalLength);
         if (view.getUint32(0) !== 0x89504E47 || view.getUint32(4) !== 0x0D0A1A0A) {
             return null;
         }
         let offset = 8;
         const utf8 = new TextDecoder("utf-8");
         const latin1 = new TextDecoder("latin1");
+        const result = { prompt: null, workflow: null };
 
-        while (offset < buffer.byteLength - 8) {
+        while (offset <= totalLength - 12) {
             const length = view.getUint32(offset);
             const type = String.fromCharCode(
                 view.getUint8(offset + 4), view.getUint8(offset + 5),
                 view.getUint8(offset + 6), view.getUint8(offset + 7)
             );
             offset += 8;
+            if (offset + length > totalLength) break;
 
             if (type === "tEXt") {
-                const chunkData = new Uint8Array(buffer, offset, length);
+                const chunkData = new Uint8Array(baseBuffer, baseOffset + offset, length);
                 const nullIdx = chunkData.indexOf(0);
                 if (nullIdx !== -1) {
                     const keyword = latin1.decode(chunkData.subarray(0, nullIdx));
-                    if (keyword === "prompt") {
+                    if (keyword === "prompt" || keyword === "workflow") {
                         const text = utf8.decode(chunkData.subarray(nullIdx + 1));
-                        return JSON.parse(text);
+                        const parsed = parseJsonObject(text);
+                        if (parsed) {
+                            if (keyword === "prompt") result.prompt = parsed;
+                            else result.workflow = parsed;
+                        }
                     }
                 }
             } else if (type === "iTXt") {
-                const chunkData = new Uint8Array(buffer, offset, length);
+                const chunkData = new Uint8Array(baseBuffer, baseOffset + offset, length);
                 const nullIdx = chunkData.indexOf(0);
-                if (nullIdx !== -1) {
+                if (nullIdx !== -1 && nullIdx + 2 < chunkData.length) {
                     const keyword = latin1.decode(chunkData.subarray(0, nullIdx));
-                    let textStart = nullIdx + 3;
-                    while (textStart < chunkData.length && chunkData[textStart] !== 0) textStart++;
-                    textStart++;
-                    while (textStart < chunkData.length && chunkData[textStart] !== 0) textStart++;
-                    textStart++;
-                    if (textStart < chunkData.length && keyword === "prompt") {
-                        const text = utf8.decode(chunkData.subarray(textStart));
-                        return JSON.parse(text);
+                    if (keyword === "prompt" || keyword === "workflow") {
+                        const compressionFlag = chunkData[nullIdx + 1];
+                        if (compressionFlag === 0) {
+                            let textStart = nullIdx + 3;
+                            while (textStart < chunkData.length && chunkData[textStart] !== 0) textStart++;
+                            textStart++;
+                            while (textStart < chunkData.length && chunkData[textStart] !== 0) textStart++;
+                            textStart++;
+                            if (textStart < chunkData.length) {
+                                const text = utf8.decode(chunkData.subarray(textStart));
+                                const parsed = parseJsonObject(text);
+                                if (parsed) {
+                                    if (keyword === "prompt") result.prompt = parsed;
+                                    else result.workflow = parsed;
+                                }
+                            }
+                        }
                     }
                 }
             } else if (type === "IEND") {
                 break;
             }
+
+            if (result.prompt && result.workflow) break;
             offset += length + 4;
         }
-        return null;
-    } catch (e) {
+        return (result.prompt || result.workflow) ? result : null;
+    } catch (_) {
         return null;
     }
+}
+
+async function parsePngMetadata(file) {
+    if (!file || !(file instanceof Blob)) return null;
+    if (file.size < 16 || file.size > MAX_PNG_PARSE_BYTES) return null;
+    try {
+        const buffer = await file.arrayBuffer();
+        return parsePngChunksFromBuffer(buffer);
+    } catch (_) {
+        return null;
+    }
+}
+
+function getWildcardLinesByCleanName(cleanWc) {
+    let lines = wildcardContentMap.get(cleanWc) || wildcardContentMap.get(cleanWc + ".txt");
+    if (!lines || lines.length === 0) {
+        for (const [k, v] of wildcardContentMap.entries()) {
+            const base = k.split("/").pop().replace(/\.txt$/i, "");
+            if (base === cleanWc) {
+                lines = v;
+                break;
+            }
+        }
+    }
+    return Array.isArray(lines) && lines.length > 0 ? lines : null;
+}
+
+function matchWildcardLineInText(cleanWc, targetText, exactOnly = false) {
+    const lines = getWildcardLinesByCleanName(cleanWc);
+    if (!lines || !targetText) return null;
+
+    const normTarget = targetText.replace(/\s+/g, " ").trim();
+    if (!normTarget) return null;
+
+    const sortedLines = [...lines].sort((a, b) => b.length - a.length);
+    if (exactOnly) {
+        for (const line of sortedLines) {
+            if (line && line.replace(/\s+/g, " ").trim() === normTarget) {
+                return line;
+            }
+        }
+        return null;
+    }
+    for (const line of sortedLines) {
+        if (!line) continue;
+        const normLine = line.replace(/\s+/g, " ").trim();
+        if (targetText.includes(line) || (normLine && normTarget.includes(normLine))) {
+            return line;
+        }
+    }
+    return null;
+}
+
+function restoreEscapeSentinels(str) {
+    return str
+        .replace(/\uE000/g, "{")
+        .replace(/\uE001/g, "}")
+        .replace(/\uE002/g, "__");
+}
+
+function alignTemplateSlots(cleanTemplate, normExec) {
+    const prepared = cleanTemplate
+        .replace(/\\\{/g, ESC_LBRACE_TOKEN)
+        .replace(/\\\}/g, ESC_RBRACE_TOKEN)
+        .replace(/\\__/g, ESC_DBLUND_TOKEN);
+
+    const slots = [];
+    const dpBraces = findTopLevelBraces(prepared).filter(b => b.content.includes("|") || b.content.includes("$$"));
+    for (const b of dpBraces) {
+        slots.push({ type: "dp", rawInner: b.content, start: b.start, end: b.end });
+    }
+
+    const wcRegex = /__([a-zA-Z0-9_\-\/\s]+)__/g;
+    let m;
+    while ((m = wcRegex.exec(prepared)) !== null) {
+        const rawName = m[1];
+        const start = m.index;
+        const end = start + m[0].length;
+        const insideDp = dpBraces.some(b => start >= b.start && end <= b.end);
+        if (insideDp) continue;
+        const cleanWc = rawName.replace(/^__/, "").replace(/__$/, "").replace(/\\/g, "/").toLowerCase().trim();
+        if (cleanWc) {
+            slots.push({ type: "wc", cleanWc, start, end });
+        }
+    }
+
+    if (slots.length === 0) {
+        return { slots: [], windows: [] };
+    }
+
+    slots.sort((a, b) => a.start - b.start);
+
+    const k = slots.length;
+    const statics = new Array(k + 1);
+    const restoreStatic = (s) => restoreEscapeSentinels(s).replace(/\s+/g, " ");
+
+    statics[0] = restoreStatic(prepared.slice(0, slots[0].start)).trimStart();
+    for (let i = 1; i < k; i++) {
+        statics[i] = restoreStatic(prepared.slice(slots[i - 1].end, slots[i].start));
+    }
+    statics[k] = restoreStatic(prepared.slice(slots[k - 1].end)).trimEnd();
+
+    const anchorPos = new Array(k + 1).fill(null);
+
+    if (statics[0] === "") {
+        anchorPos[0] = { start: 0, end: 0 };
+    } else if (normExec.startsWith(statics[0])) {
+        anchorPos[0] = { start: 0, end: statics[0].length };
+    }
+
+    if (statics[k] === "") {
+        anchorPos[k] = { start: normExec.length, end: normExec.length };
+    } else if (normExec.endsWith(statics[k])) {
+        anchorPos[k] = { start: normExec.length - statics[k].length, end: normExec.length };
+    }
+
+    // Only accept interior anchors that are distinctive and occur strictly once in normExec
+    for (let i = 1; i < k; i++) {
+        const anchor = statics[i];
+        const distinctive = anchor.replace(/[\s,.;:|/\\\-_()]+/g, "");
+        if (distinctive.length < 3) continue;
+        const firstIdx = normExec.indexOf(anchor);
+        if (firstIdx !== -1 && normExec.indexOf(anchor, firstIdx + 1) === -1) {
+            anchorPos[i] = { start: firstIdx, end: firstIdx + anchor.length };
+        }
+    }
+
+    // Drop any interior anchor that overlaps boundary anchors or violates monotonic order
+    const minInteriorStart = anchorPos[0] ? anchorPos[0].end : 0;
+    const maxInteriorEnd = anchorPos[k] ? anchorPos[k].start : normExec.length;
+    for (let i = 1; i < k; i++) {
+        const a = anchorPos[i];
+        if (!a) continue;
+        if (a.start < minInteriorStart || a.end > maxInteriorEnd) {
+            anchorPos[i] = null;
+        }
+    }
+    for (let i = 1; i < k; i++) {
+        if (!anchorPos[i]) continue;
+        for (let j = i + 1; j < k; j++) {
+            if (!anchorPos[j]) continue;
+            if (anchorPos[i].end > anchorPos[j].start) {
+                anchorPos[i] = null;
+                anchorPos[j] = null;
+                break;
+            }
+        }
+    }
+
+    const windows = new Array(k);
+    for (let s = 0; s < k; s++) {
+        let leftIdx = -1;
+        for (let i = s; i >= 0; i--) {
+            if (anchorPos[i]) {
+                leftIdx = i;
+                break;
+            }
+        }
+        let rightIdx = -1;
+        for (let i = s + 1; i <= k; i++) {
+            if (anchorPos[i]) {
+                rightIdx = i;
+                break;
+            }
+        }
+
+        const winStart = leftIdx !== -1 ? anchorPos[leftIdx].end : 0;
+        const winEnd = rightIdx !== -1 ? anchorPos[rightIdx].start : normExec.length;
+        const isExactSingleSlot = (leftIdx === s && rightIdx === s + 1 && winStart <= winEnd);
+        const text = (winStart <= winEnd) ? normExec.slice(winStart, winEnd).trim() : normExec;
+
+        windows[s] = { text, isExactSingleSlot };
+    }
+
+    return { slots, windows };
 }
 
 function extractChoicesFromTemplate(template, executedText, dpMap, wcMap) {
@@ -544,89 +1287,288 @@ function extractChoicesFromTemplate(template, executedText, dpMap, wcMap) {
     const cleanTemplate = stripComments(template);
     const normExec = executedText.replace(/\s+/g, " ").trim();
 
-    function extractRecursive(text) {
-        const topBraces = findTopLevelBraces(text);
-        for (const brace of topBraces) {
-            const rawInner = brace.content;
-            if (!rawInner.includes("|") && !rawInner.includes("$$")) continue;
+    function matchDynamicBrace(rawInner, targetExec, isExactSlot, allowEmptyFallback) {
+        const quantMatch = rawInner.match(/^(\d+(?:-\d+)?)\$\$(?:(.*?)\$\$)?(.*)$/s);
+        const separator = (quantMatch && quantMatch[2] !== undefined && quantMatch[2] !== null) ? quantMatch[2] : ", ";
+        const choicesStr = quantMatch ? quantMatch[3] : rawInner;
+        const choices = splitTopLevelChoices(choicesStr);
+        const hasEmptyChoice = choices.some(c => c.trim() === "");
 
-            const quantMatch = rawInner.match(/^(\d+(?:-\d+)?)\$\$(?:(.*?)\$\$)?(.*)$/s);
-            const choicesStr = quantMatch ? quantMatch[3] : rawInner;
-            const choices = splitTopLevelChoices(choicesStr);
-            const hasEmptyChoice = choices.some(c => c.trim() === "");
+        if (isExactSlot && targetExec === "" && hasEmptyChoice) {
+            return { matched: "", items: [], isEmpty: true };
+        }
 
-            let matchedChoice = null;
-            let bestScore = 0;
+        let minPick = 1;
+        let maxPick = 1;
+        if (quantMatch) {
+            const countSpec = quantMatch[1];
+            if (countSpec.includes("-")) {
+                const [loStr, hiStr] = countSpec.split("-");
+                minPick = Math.max(1, parseInt(loStr, 10) || 1);
+                maxPick = Math.max(minPick, parseInt(hiStr, 10) || minPick);
+            } else {
+                minPick = Math.max(1, parseInt(countSpec, 10) || 1);
+                maxPick = minPick;
+            }
+        }
 
+        if (quantMatch && maxPick > 1) {
+            const matchedCandidates = [];
             for (const c of choices) {
                 const cand = c.trim();
                 if (!cand) continue;
 
                 const wm = cand.match(/^(\d+(?:\.\d+)?)::(.*)$/s);
                 const candContent = wm ? wm[2].trim() : cand;
+                if (!candContent) continue;
 
-                const plain = stripAllBraces(candContent).replace(/\s+/g, " ").trim();
+                const plain = restoreEscapeSentinels(stripAllBraces(candContent)).replace(/\s+/g, " ").trim();
                 const tags = plain.split(",").map(t => t.replace(/\s+/g, " ").trim()).filter(t => t.length > 2);
 
+                let pos = -1;
+                let end = -1;
+                let score = 0;
+
                 if (tags.length > 0) {
-                    const matchingTags = tags.filter(t => normExec.includes(t));
-                    if (matchingTags.length === tags.length && tags.length > bestScore) {
-                        bestScore = tags.length;
-                        matchedChoice = c;
+                    const matchingTags = tags.filter(t => targetExec.includes(t));
+                    if (matchingTags.length === tags.length) {
+                        pos = targetExec.indexOf(tags[0]);
+                        const lastTag = tags[tags.length - 1];
+                        const lastPos = targetExec.indexOf(lastTag, Math.max(0, pos));
+                        end = lastPos !== -1 ? lastPos + lastTag.length : pos + plain.length;
+                        score = plain.length;
                     }
-                } else if (plain && normExec.includes(plain) && plain.length > bestScore) {
-                    bestScore = plain.length;
-                    matchedChoice = c;
+                } else if (plain) {
+                    pos = targetExec.indexOf(plain);
+                    if (pos !== -1) {
+                        end = pos + plain.length;
+                        score = plain.length;
+                    }
                 } else if (candContent.includes("{")) {
-                    // Fallback for candidates whose text is entirely inside nested braces
                     const innerBraces = findTopLevelBraces(candContent);
                     let innerScore = 0;
+                    let earliestPos = -1;
+                    let latestEnd = -1;
                     for (const ib of innerBraces) {
                         const subChoices = splitTopLevelChoices(ib.content);
                         for (const sc of subChoices) {
-                            const scPlain = stripAllBraces(sc).replace(/\s+/g, " ").trim();
-                            if (scPlain && normExec.includes(scPlain)) {
-                                innerScore += scPlain.length;
+                            const scPlain = restoreEscapeSentinels(stripAllBraces(sc)).replace(/\s+/g, " ").trim();
+                            if (scPlain) {
+                                const p = targetExec.indexOf(scPlain);
+                                if (p !== -1) {
+                                    innerScore += scPlain.length;
+                                    if (earliestPos === -1 || p < earliestPos) earliestPos = p;
+                                    if (p + scPlain.length > latestEnd) latestEnd = p + scPlain.length;
+                                }
                             }
                         }
                     }
-                    if (innerScore > bestScore) {
-                        bestScore = innerScore;
-                        matchedChoice = c;
+                    if (innerScore > 0) {
+                        pos = earliestPos;
+                        end = latestEnd;
+                        score = innerScore;
                     }
+                }
+
+                if (pos !== -1) {
+                    matchedCandidates.push({ content: candContent, pos, end, score });
                 }
             }
 
-            if (matchedChoice !== null) {
-                dpMap.set("dp:" + rawInner, matchedChoice);
-                extractRecursive(matchedChoice);
-            } else if (hasEmptyChoice) {
-                const key = "dp:" + rawInner;
-                if (!dpMap.has(key) || dpMap.get(key) === "") {
-                    dpMap.set(key, "");
+            if (matchedCandidates.length > 0) {
+                matchedCandidates.sort((a, b) => b.score - a.score);
+                const deduped = [];
+                for (const item of matchedCandidates) {
+                    const overlaps = deduped.some(kept => item.pos >= kept.pos && item.end <= kept.end);
+                    if (!overlaps) deduped.push(item);
+                }
+                deduped.sort((a, b) => a.pos - b.pos);
+
+                const normSep = separator.replace(/\s+/g, " ").trim();
+                const chains = [];
+                let currentChain = [deduped[0]];
+                for (let i = 1; i < deduped.length; i++) {
+                    const prev = currentChain[currentChain.length - 1];
+                    const curr = deduped[i];
+                    const gap = targetExec.slice(prev.end, curr.pos).trim();
+                    if (gap === normSep && currentChain.length < maxPick) {
+                        currentChain.push(curr);
+                    } else {
+                        chains.push(currentChain);
+                        currentChain = [curr];
+                    }
+                }
+                chains.push(currentChain);
+
+                let selected = chains[0];
+                for (let i = 1; i < chains.length; i++) {
+                    if (chains[i].length > selected.length) {
+                        selected = chains[i];
+                    }
+                }
+                if (selected.length < minPick && deduped.length > selected.length) {
+                    selected = deduped.slice(0, maxPick);
+                }
+
+                const items = selected.map(item => item.content);
+                return { matched: items.join(separator), items, isEmpty: false };
+            }
+
+            if (allowEmptyFallback && hasEmptyChoice) {
+                return { matched: "", items: [], isEmpty: true };
+            }
+            return null;
+        }
+
+        let matchedChoice = null;
+        let bestScore = 0;
+
+        if (isExactSlot) {
+            for (const c of choices) {
+                const cand = c.trim();
+                if (!cand) continue;
+                const wm = cand.match(/^(\d+(?:\.\d+)?)::(.*)$/s);
+                const candContent = wm ? wm[2].trim() : cand;
+                if (!candContent.includes("{") && !candContent.includes("__")) {
+                    const normCand = restoreEscapeSentinels(candContent).replace(/\s+/g, " ").trim();
+                    if (normCand === targetExec) {
+                        return { matched: candContent, items: [candContent], isEmpty: false };
+                    }
+                }
+            }
+        }
+
+        for (const c of choices) {
+            const cand = c.trim();
+            if (!cand) continue;
+
+            const wm = cand.match(/^(\d+(?:\.\d+)?)::(.*)$/s);
+            const candContent = wm ? wm[2].trim() : cand;
+
+            const wcOnlyMatch = candContent.match(/^__([a-zA-Z0-9_\-\/\s]+)__$/);
+            if (wcOnlyMatch) {
+                const cleanWc = wcOnlyMatch[1].replace(/\\/g, "/").toLowerCase().trim();
+                const matchedLine = matchWildcardLineInText(cleanWc, targetExec, isExactSlot);
+                if (matchedLine && matchedLine.length > bestScore) {
+                    bestScore = matchedLine.length;
+                    matchedChoice = candContent;
+                }
+                continue;
+            }
+
+            const plain = restoreEscapeSentinels(stripAllBraces(candContent)).replace(/\s+/g, " ").trim();
+            const tags = plain.split(",").map(t => t.replace(/\s+/g, " ").trim()).filter(t => t.length > 2);
+
+            if (tags.length > 0) {
+                const matchingTags = tags.filter(t => targetExec.includes(t));
+                if (matchingTags.length === tags.length && plain.length > bestScore) {
+                    bestScore = plain.length;
+                    matchedChoice = candContent;
+                }
+            } else if (plain && targetExec.includes(plain) && plain.length > bestScore) {
+                bestScore = plain.length;
+                matchedChoice = candContent;
+            } else if (candContent.includes("{")) {
+                // Fallback for candidates whose text is entirely inside nested braces
+                const innerBraces = findTopLevelBraces(candContent);
+                let innerScore = 0;
+                for (const ib of innerBraces) {
+                    const subChoices = splitTopLevelChoices(ib.content);
+                    for (const sc of subChoices) {
+                        const scPlain = restoreEscapeSentinels(stripAllBraces(sc)).replace(/\s+/g, " ").trim();
+                        if (scPlain && targetExec.includes(scPlain)) {
+                            innerScore += scPlain.length;
+                        }
+                    }
+                }
+                if (innerScore > bestScore) {
+                    bestScore = innerScore;
+                    matchedChoice = candContent;
+                }
+            }
+        }
+
+        if (matchedChoice !== null) {
+            return { matched: matchedChoice, items: [matchedChoice], isEmpty: false };
+        }
+        if (allowEmptyFallback && hasEmptyChoice) {
+            return { matched: "", items: [], isEmpty: true };
+        }
+        return null;
+    }
+
+    function applyDynamicMatch(rawInner, targetExec, isExactSlot) {
+        let res = matchDynamicBrace(rawInner, targetExec, isExactSlot, targetExec === normExec);
+        let usedExec = targetExec;
+        if (!res && targetExec !== normExec) {
+            res = matchDynamicBrace(rawInner, normExec, false, true);
+            usedExec = normExec;
+        }
+        if (!res) return;
+
+        const key = "dp:" + rawInner;
+        if (res.isEmpty) {
+            if (!dpMap.has(key) || dpMap.get(key) === "") {
+                dpMap.set(key, "");
+            }
+            return;
+        }
+        dpMap.set(key, res.matched);
+        for (const item of res.items) {
+            extractRecursive(item, usedExec);
+        }
+    }
+
+    function extractRecursive(text, scopeExec = normExec) {
+        const topBraces = findTopLevelBraces(text);
+        for (const brace of topBraces) {
+            const rawInner = brace.content;
+            if (!rawInner.includes("|") && !rawInner.includes("$$")) continue;
+            applyDynamicMatch(rawInner, scopeExec, false);
+        }
+    }
+
+    const { slots, windows } = alignTemplateSlots(cleanTemplate, normExec);
+    for (let i = 0; i < slots.length; i++) {
+        const slot = slots[i];
+        const win = windows[i];
+        if (slot.type === "dp") {
+            applyDynamicMatch(slot.rawInner, win.text, win.isExactSingleSlot);
+        } else if (slot.type === "wc") {
+            const wcKey = "wc:" + slot.cleanWc;
+            if (wcMap.has(wcKey)) continue;
+            if (win.isExactSingleSlot) {
+                const exactLine = matchWildcardLineInText(slot.cleanWc, win.text, true);
+                if (exactLine) {
+                    wcMap.set(wcKey, exactLine);
+                } else if (win.text.length > 0) {
+                    // Preserve complete anchored expansion (covers nested DP inside wildcard and deleted/edited files)
+                    wcMap.set(wcKey, win.text);
+                }
+            } else {
+                let matchedLine = matchWildcardLineInText(slot.cleanWc, win.text, false);
+                if (!matchedLine && win.text !== normExec) {
+                    matchedLine = matchWildcardLineInText(slot.cleanWc, executedText, false);
+                }
+                if (matchedLine) {
+                    wcMap.set(wcKey, matchedLine);
                 }
             }
         }
     }
 
-    extractRecursive(cleanTemplate);
-
+    // Scan remaining unescaped wildcards (e.g. wildcards nested inside dynamic prompt choices)
+    const preparedForWc = cleanTemplate.replace(/\\__/g, ESC_DBLUND_TOKEN);
     const wcRegex = /__([a-zA-Z0-9_\-\/\s]+)__/g;
     let m;
-    while ((m = wcRegex.exec(cleanTemplate)) !== null) {
+    while ((m = wcRegex.exec(preparedForWc)) !== null) {
         const rawWc = m[1];
         const cleanWc = rawWc.replace(/^__/, "").replace(/__$/, "").replace(/\\/g, "/").toLowerCase().trim();
-        if (wcMap.has("wc:" + cleanWc)) continue;
+        if (!cleanWc || wcMap.has("wc:" + cleanWc)) continue;
 
-        const lines = wildcardContentMap.get(cleanWc);
-        if (Array.isArray(lines)) {
-            const sortedLines = [...lines].sort((a, b) => b.length - a.length);
-            for (const line of sortedLines) {
-                if (line && executedText.includes(line)) {
-                    wcMap.set("wc:" + cleanWc, line);
-                    break;
-                }
-            }
+        const matchedLine = matchWildcardLineInText(cleanWc, executedText, false);
+        if (matchedLine) {
+            wcMap.set("wc:" + cleanWc, matchedLine);
         }
     }
 }
@@ -649,7 +1591,9 @@ function extractChoicesFromWorkflowAndPrompt(graphData, prompt) {
 
         let widgetValues = Array.isArray(node.widgets_values)
             ? node.widgets_values
-            : (node.widgets_values ? [node.widgets_values] : []);
+            : (node.widgets_values && typeof node.widgets_values === "object"
+                ? Object.values(node.widgets_values)
+                : (node.widgets_values ? [node.widgets_values] : []));
 
         if (widgetValues.length === 0 && typeof app !== "undefined" && app.graph?._nodes) {
             const canvasNode = app.graph._nodes.find(n => n && String(n.id) === String(node.id));
@@ -661,7 +1605,6 @@ function extractChoicesFromWorkflowAndPrompt(graphData, prompt) {
         for (const widgetVal of widgetValues) {
             if (typeof widgetVal !== "string" || (!widgetVal.includes("{") && !widgetVal.includes("__"))) continue;
 
-            // Extract static anchor tags (tokens outside dynamic braces and wildcards)
             const cleanTmpl = stripComments(widgetVal);
             const staticSkeleton = stripAllBraces(cleanTmpl).replace(/__[\w\s/\\.-]+?__/g, " ");
             const staticTags = staticSkeleton
@@ -735,7 +1678,6 @@ function resolveDynamicPrompt(innerContent, optionsOrRng, maybeSessionCache) {
         return sessionCache.get(cacheKey);
     }
 
-    // Keep Last Choice: reuse last execution choice if master seed is identical
     if (options.keepLastDP && options.lastSnapshot?.dpMap && options.lastSnapshot.dpMap.has(cacheKey)) {
         const remembered = options.lastSnapshot.dpMap.get(cacheKey);
         if (sessionCache) sessionCache.set(cacheKey, remembered);
@@ -747,7 +1689,6 @@ function resolveDynamicPrompt(innerContent, optionsOrRng, maybeSessionCache) {
     let separator = ", ";
     let choicesStr = innerContent;
 
-    // Check for quantity prefix: {2$$...} or {1-3$$...} or {2$$ and $$...}
     const quantMatch = innerContent.match(/^(\d+(?:-\d+)?)\$\$(?:(.*?)\$\$)?(.*)$/s);
     if (quantMatch) {
         countSpec = quantMatch[1];
@@ -773,7 +1714,6 @@ function resolveDynamicPrompt(innerContent, optionsOrRng, maybeSessionCache) {
     });
     const choices = validChoices.length > 0 ? validChoices : [{ text: "", weight: 1.0 }];
 
-    // Determine quantity to pick
     let pickCount = 1;
     if (countSpec.includes("-")) {
         const [minStr, maxStr] = countSpec.split("-");
@@ -790,7 +1730,6 @@ function resolveDynamicPrompt(innerContent, optionsOrRng, maybeSessionCache) {
     if (pickCount === 1) {
         result = pickWeighted(choices, rng);
     } else {
-        // Multiple combination selection (sampling without replacement if count <= available)
         const selected = [];
         const pool = [...choices];
 
@@ -799,7 +1738,6 @@ function resolveDynamicPrompt(innerContent, optionsOrRng, maybeSessionCache) {
             const chosenText = pickWeighted(pool, rng);
             selected.push(chosenText);
 
-            // Remove chosen item from pool to avoid duplicates
             const idx = pool.findIndex(c => c.text === chosenText);
             if (idx !== -1) {
                 pool.splice(idx, 1);
@@ -843,7 +1781,6 @@ function resolveWildcard(rawName, options, visitedSet) {
         return options.sessionCache.get(cacheKey);
     }
 
-    // Keep Last Choice: reuse last execution choice if master seed is identical
     if (options.keepLastWC && options.lastSnapshot?.wcMap && options.lastSnapshot.wcMap.has(cacheKey)) {
         const remembered = options.lastSnapshot.wcMap.get(cacheKey);
         if (options.sessionCache) options.sessionCache.set(cacheKey, remembered);
@@ -851,15 +1788,13 @@ function resolveWildcard(rawName, options, visitedSet) {
         return remembered;
     }
 
-    // Prevent circular recursion (e.g. file A calls file B which calls file A)
+    // Prevent circular wildcard recursion
     if (visitedSet.has(clean)) {
         return "";
     }
 
-    // Try finding lines in memory cache
     let lines = wildcardContentMap.get(clean) || wildcardContentMap.get(clean + ".txt");
     if (!lines || lines.length === 0) {
-        // Fallback: match basename if subfolder path was omitted
         for (const [k, v] of wildcardContentMap.entries()) {
             const base = k.split("/").pop().replace(/\.txt$/i, "");
             if (base === clean) {
@@ -874,7 +1809,6 @@ function resolveWildcard(rawName, options, visitedSet) {
         return "";
     }
 
-    // Clean comments (#) and empty lines
     const validLines = lines.map(l => l.trim()).filter(l => l && !l.startsWith("#"));
     if (validLines.length === 0) return "";
 
@@ -889,7 +1823,6 @@ function resolveWildcard(rawName, options, visitedSet) {
         chosenLine = validLines[idx];
     }
 
-    // Recursively resolve chosen line (with depth tracking)
     const nextVisited = new Set(visitedSet);
     nextVisited.add(clean);
 
@@ -907,19 +1840,17 @@ function resolveWildcard(rawName, options, visitedSet) {
 
 export function expandPromptString(text, options, visitedSet = new Set(), depth = 0) {
     if (!text || typeof text !== "string") return text;
-    if (depth > 20) return text; // Max recursion depth safety limit
+    if (depth > 20) return text;
 
     const updatedOptions = { ...options, depth };
 
     let processed = depth === 0 ? stripComments(text) : text;
 
-    // 1. Protect escape sequences: \{, \}, \__
     processed = processed
-        .replace(/\\\{/g, "__ESC_LBRACE__")
-        .replace(/\\\}/g, "__ESC_RBRACE__")
-        .replace(/\\__/g, "__ESC_DBLUND__");
+        .replace(/\\\{/g, ESC_LBRACE_TOKEN)
+        .replace(/\\\}/g, ESC_RBRACE_TOKEN)
+        .replace(/\\__/g, ESC_DBLUND_TOKEN);
 
-    // 2. Expand Dynamic Prompts {...} outside-in
     let dpLimit = 30;
     while (dpLimit > 0 && processed.includes("{")) {
         const topBraces = findTopLevelBraces(processed);
@@ -937,7 +1868,6 @@ export function expandPromptString(text, options, visitedSet = new Set(), depth 
         if (!changed) break;
     }
 
-    // 3. Expand Wildcards __name__
     let wcLimit = 30;
     while (wcLimit > 0 && /__([a-zA-Z0-9_\-\/\s]+)__/.test(processed)) {
         wcLimit--;
@@ -946,11 +1876,7 @@ export function expandPromptString(text, options, visitedSet = new Set(), depth 
         });
     }
 
-    // 4. Restore escape sequences
-    processed = processed
-        .replace(/__ESC_LBRACE__/g, "{")
-        .replace(/__ESC_RBRACE__/g, "}")
-        .replace(/__ESC_DBLUND__/g, "__");
+    processed = restoreEscapeSentinels(processed);
 
     if (depth === 0) {
         processed = stripComments(processed);
@@ -961,17 +1887,33 @@ export function expandPromptString(text, options, visitedSet = new Set(), depth 
 
 export function getCanvasGroundTruth() {
     const canvasGroundTruth = new Map();
-    if (typeof app !== "undefined" && app.graph && Array.isArray(app.graph._nodes)) {
-        for (const node of app.graph._nodes) {
-            if (node && Array.isArray(node.widgets)) {
+    const rootGraph =
+        (typeof app !== "undefined" && (app.rootGraph || app.graph)) ||
+        getAppGraph();
+    if (!rootGraph) return canvasGroundTruth;
+
+    const visited = new Set();
+    const collectFromGraph = (graph, prefix = "") => {
+        if (!graph || visited.has(graph) || !Array.isArray(graph._nodes)) return;
+        visited.add(graph);
+
+        for (const node of graph._nodes) {
+            if (!node) continue;
+            const fullId = prefix ? `${prefix}:${node.id}` : String(node.id);
+            if (Array.isArray(node.widgets)) {
                 for (const w of node.widgets) {
                     if (w && typeof w.value === "string" && w.name) {
-                        canvasGroundTruth.set(node.id + ":" + w.name, w.value);
+                        canvasGroundTruth.set(fullId + ":" + w.name, w.value);
                     }
                 }
             }
+            if (node.subgraph) {
+                collectFromGraph(node.subgraph, fullId);
+            }
         }
-    }
+    };
+
+    collectFromGraph(rootGraph);
     return canvasGroundTruth;
 }
 
@@ -989,7 +1931,6 @@ export function processPromptPayload(payload, canvasGroundTruth = null) {
         canvasGroundTruth = getCanvasGroundTruth();
     }
 
-    // Check Controller Node overrides vs Settings Panel
     const controller = getCanvasControllerOverrides();
 
     let isEnabled = settingValues.enablePromptExpansion !== false;
@@ -999,13 +1940,11 @@ export function processPromptPayload(payload, canvasGroundTruth = null) {
     }
 
     if (!isEnabled) {
-        return payload; // Expansion is disabled: pass through unmodified
+        return payload;
     }
 
-    // Extract Master Seed (from Pass 1 Sampler or linked rgthree/Primitive nodes)
     const masterSeed = extractMasterSeed(promptGraph);
 
-    // Determine Wildcard Mode: "Random" | "Follow Seed" | "Keep Last Choice" | "Sequential"
     let wcMode = settingValues.wildcardMode || "Random";
     if (controller.hasController && controller.wildcardMode && !controller.wildcardMode.startsWith("Default")) {
         if (controller.wildcardMode.includes("Sequential")) wcMode = "Sequential";
@@ -1014,7 +1953,6 @@ export function processPromptPayload(payload, canvasGroundTruth = null) {
         else if (controller.wildcardMode.includes("Random")) wcMode = "Random";
     }
 
-    // Determine Dynamic Prompt Mode: "Random" | "Follow Seed" | "Keep Last Choice"
     let dpMode = settingValues.dynamicPromptMode || "Random";
     if (controller.hasController && controller.dynamicPromptMode && !controller.dynamicPromptMode.startsWith("Default")) {
         if (controller.dynamicPromptMode.includes("Keep Last Choice")) dpMode = "Keep Last Choice";
@@ -1063,7 +2001,7 @@ export function processPromptPayload(payload, canvasGroundTruth = null) {
     const wildcardRng = wildcardFollowSeed ? createSeededRng(masterSeed) : () => Math.random();
     const dpRng = dpFollowSeed ? createSeededRng(masterSeed) : () => Math.random();
 
-    // Session cache ensures Pass 1, Hires.fix, ADetailer, and all CLIP nodes share identical choices
+    // Share sampled choices across multi-pass nodes in the same run
     const sessionCache = new Map();
     const currentExecutionSnapshot = {
         masterSeed,
@@ -1098,8 +2036,8 @@ export function processPromptPayload(payload, canvasGroundTruth = null) {
         for (const inputKey of Object.keys(node.inputs)) {
             let val = node.inputs[inputKey];
 
-            // If saved widget value is available, use the canvas template
-            if (canvasGroundTruth) {
+            // Restore raw canvas template only for literal string inputs (never overwrite linked arrays)
+            if (typeof val === "string" && canvasGroundTruth) {
                 const truthKey = nodeId + ":" + inputKey;
                 if (canvasGroundTruth.has(truthKey)) {
                     val = canvasGroundTruth.get(truthKey);
@@ -1142,44 +2080,75 @@ export function setupPromptExpansionInterceptor() {
     loadAllWildcardData();
 
     if (typeof window !== "undefined") {
-        restoreInterceptionReady = true;
+        restoreObserverReady = true;
         window.addEventListener("autocomplete-restore-choices-changed", syncRestoreChoicesInterception);
         syncRestoreChoicesInterception();
 
-        const handleFileDrop = (file) => {
+        const isCandidateLocalPng = (file) => {
+            if (!file || !(file instanceof Blob)) return false;
+            const lowerType = (file.type || "").toLowerCase();
+            const lowerName = (file.name || "").toLowerCase();
+            if (lowerType === "image/png" || lowerName.endsWith(".png")) return true;
+            if (lowerType && lowerType !== "application/octet-stream") return false;
+            if (lowerName && /\.[a-z0-9]+$/i.test(lowerName) && !lowerName.endsWith(".png")) return false;
+            return true;
+        };
+
+        const handleLocalFile = (file) => {
             if (!restoreChoicesEnabled()) return;
-            startRestoreImportSession("file_drop");
-            if (file && (file.type === "image/png" || file.name?.toLowerCase().endsWith(".png"))) {
-                parsePngMetadata(file).then((parsed) => {
-                    if (parsed && typeof parsed === "object") {
-                        pendingImportedPrompt = parsed;
-                        if (pendingPromptResolver) {
-                            pendingPromptResolver(parsed);
-                            pendingPromptResolver = null;
-                        }
-                        if (settingValues.restoreChoicesInterceptionMode === "Lite") {
-                            touchRestoreImportSession(3000);
-                        }
-                    }
-                }).catch(() => {});
+            if (!file) return;
+            if (file === pendingLocalFile && (pendingLocalFileParsePromise || pendingLocalParsed)) return;
+
+            if (!isCandidateLocalPng(file)) {
+                clearPendingLocalFileState();
+                return;
             }
+
+            clearPendingLocalFileState();
+            const parseId = pendingLocalFileParseId;
+            pendingLocalFile = file;
+            pendingLocalTimestamp = Date.now();
+            pendingLocalFileParsePromise = parsePngMetadata(file).then((meta) => {
+                if (!restoreChoicesEnabled()) return null;
+                if (meta && isValidExecutionPrompt(meta.prompt)) {
+                    if (meta.workflow) {
+                        cacheWorkflowPrompt(meta.workflow, meta.prompt);
+                    }
+                    if (parseId === pendingLocalFileParseId) {
+                        pendingLocalPrompt = meta.prompt;
+                        pendingLocalWorkflow = meta.workflow || null;
+                    }
+                    return meta.prompt;
+                }
+                return null;
+            }).catch(() => null).finally(() => {
+                if (parseId === pendingLocalFileParseId) {
+                    pendingLocalParsed = true;
+                    pendingLocalFileParsePromise = null;
+                }
+            });
         };
 
         window.addEventListener("drop", (e) => {
             const file = e.dataTransfer?.files?.[0];
             if (file) {
-                handleFileDrop(file);
-            } else if (restoreChoicesEnabled()) {
-                startRestoreImportSession("drop_event");
+                handleLocalFile(file);
             }
         }, true);
 
         window.addEventListener("paste", (e) => {
-            const file = e.clipboardData?.files?.[0];
+            let file = e.clipboardData?.files?.[0] || null;
+            if (!file && e.clipboardData?.items) {
+                for (let i = 0; i < e.clipboardData.items.length; i++) {
+                    const item = e.clipboardData.items[i];
+                    if (item && item.kind === "file" && (!item.type || item.type === "image/png")) {
+                        file = item.getAsFile ? item.getAsFile() : null;
+                        if (file) break;
+                    }
+                }
+            }
             if (file) {
-                handleFileDrop(file);
-            } else if (restoreChoicesEnabled()) {
-                startRestoreImportSession("paste_event");
+                handleLocalFile(file);
             }
         }, true);
 
@@ -1188,56 +2157,88 @@ export function setupPromptExpansionInterceptor() {
             const origHandleFile = (...args) => rawHandleFile.apply(app, args);
             app.handleFile = async function (file) {
                 if (file) {
-                    handleFileDrop(file);
-                } else if (restoreChoicesEnabled()) {
-                    startRestoreImportSession("app_handle_file");
+                    handleLocalFile(file);
                 }
                 return origHandleFile.apply(this, arguments);
             };
         }
     }
 
-    // 1. Hook app.loadGraphData (Workflow import interception)
     if (typeof app !== "undefined" && app.loadGraphData) {
         const rawLoadGraphData = app.loadGraphData;
         const origLoadGraphData = (...args) => rawLoadGraphData.apply(app, args);
-        app.loadGraphData = async function (graphData, clean, change_id, prompt) {
+        app.loadGraphData = async function (graphData, clean, restore_view, workflow) {
             try {
-                if (restoreChoicesEnabled()) {
-                    if (!sessionIdleTimer && !pendingImportedPrompt) {
-                        startRestoreImportSession("load_graph_data");
-                    } else {
-                        touchRestoreImportSession(3000);
-                    }
-
-                    let activePrompt = (prompt && typeof prompt === "object" && Object.keys(prompt).length > 0)
-                        ? prompt
-                        : pendingImportedPrompt;
-
-                    if (!activePrompt && pendingImportedPromptPromise) {
-                        const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve(null), 1500));
-                        const sniffed = await Promise.race([pendingImportedPromptPromise, timeoutPromise]);
-                        if (sniffed) activePrompt = sniffed;
-                    }
-
-                    if (activePrompt && typeof activePrompt === "object" && Object.keys(activePrompt).length > 0 && graphData) {
-                        importedPngSnapshot = extractChoicesFromWorkflowAndPrompt(graphData, activePrompt);
-                        if (importedPngSnapshot) {
-                            logDebug(`[Autocomplete++] Captured choices from imported workflow (Seed: ${importedPngSnapshot.masterSeed}, DP: ${importedPngSnapshot.dpMap.size}, WC: ${importedPngSnapshot.wcMap.size}).`);
-                        }
-                    } else {
+                if (!restoreChoicesEnabled()) {
+                    importedPngSnapshot = null;
+                    clearPendingLocalFileState();
+                } else if (graphData && typeof graphData === "object") {
+                    const sig = buildWorkflowSignature(graphData);
+                    if (!sig.hasTemplates) {
+                        // Do not clear in-flight local PNG state here: tab creation may load a blank graph before the dropped PNG workflow
                         importedPngSnapshot = null;
-                    }
+                    } else {
+                        if (pendingLocalFileParsePromise) {
+                            let waitTimer = null;
+                            const waitTimeout = new Promise((resolve) => {
+                                waitTimer = setTimeout(() => resolve(null), LOCAL_FILE_PARSE_WAIT_MS);
+                            });
+                            try {
+                                await Promise.race([pendingLocalFileParsePromise, waitTimeout]);
+                            } finally {
+                                if (waitTimer !== null) clearTimeout(waitTimer);
+                            }
+                        }
 
-                    pendingImportedPrompt = null;
-                    pendingImportedPromptPromise = null;
-                    pendingPromptResolver = null;
+                        let activePrompt = null;
+                        let consumedLocalPrompt = false;
 
-                    if (settingValues.restoreChoicesInterceptionMode === "Lite") {
-                        touchRestoreImportSession(2500);
+                        if (isValidExecutionPrompt(workflow)) {
+                            activePrompt = workflow;
+                        }
+
+                        if (!activePrompt && pendingLocalPrompt && pendingLocalWorkflow) {
+                            if (workflowsLikelyMatch(graphData, pendingLocalWorkflow, pendingLocalPrompt, sig)) {
+                                activePrompt = pendingLocalPrompt;
+                                consumedLocalPrompt = true;
+                            }
+                        }
+
+                        if (!activePrompt) {
+                            if (recentPngBlobs.length > 0) {
+                                await flushRecentPngBlobsIntoCache();
+                            }
+                            activePrompt = findMatchingObservedPrompt(graphData, sig);
+                        }
+
+                        if (!activePrompt && pendingLocalPrompt && !pendingLocalWorkflow) {
+                            const isFreshLocal = (Date.now() - pendingLocalTimestamp) <= 10000;
+                            if (isFreshLocal) {
+                                const localSeed = extractMasterSeed(pendingLocalPrompt);
+                                if (sig.numberSet.size === 0 || (localSeed !== null && localSeed !== undefined && sig.numberSet.has(String(localSeed)))) {
+                                    activePrompt = pendingLocalPrompt;
+                                    consumedLocalPrompt = true;
+                                }
+                            }
+                        }
+
+                        if (consumedLocalPrompt) {
+                            clearPendingLocalFileState();
+                        }
+
+                        if (activePrompt && isValidExecutionPrompt(activePrompt)) {
+                            importedPngSnapshot = extractChoicesFromWorkflowAndPrompt(graphData, activePrompt);
+                            if (importedPngSnapshot) {
+                                logDebug(`[Autocomplete++] Captured choices from imported workflow (Seed: ${importedPngSnapshot.masterSeed}, DP: ${importedPngSnapshot.dpMap.size}, WC: ${importedPngSnapshot.wcMap.size}).`);
+                            }
+                        } else {
+                            importedPngSnapshot = null;
+                        }
                     }
+                } else {
+                    importedPngSnapshot = null;
                 }
-            } catch (err) {
+            } catch (_) {
                 importedPngSnapshot = null;
             }
             return origLoadGraphData.apply(this, arguments);
@@ -1245,7 +2246,6 @@ export function setupPromptExpansionInterceptor() {
         logDebug("[Autocomplete++] Workflow load interceptor installed.");
     }
 
-    // 2. Hook api.fetchApi (Network dispatch prompt expansion interception)
     if (typeof api !== "undefined" && api.fetchApi) {
         const rawFetchApi = api.fetchApi;
         const originalFetchApi = (...args) => rawFetchApi.apply(api, args);

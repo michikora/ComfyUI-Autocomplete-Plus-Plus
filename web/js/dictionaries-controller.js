@@ -1,9 +1,8 @@
 import { app } from "/scripts/app.js";
-import { settingValues } from "./settings.js";
+import { settingValues, isComfyThemeLight } from "./settings.js";
 import { getFixedCaretCoordinates } from "./caret-position.js";
-import { getActiveControllerNode, notifyControllerInteracted } from "./main.js";
+import { getActiveControllerNode, notifyControllerInteracted, getNodeForElement, getAppGraph, findNodeBodyElement, isVueNodesMode } from "./main.js";
 
-// Cache for available CSV tag files list
 let availableCsvsCache = null;
 
 export async function fetchAvailableCsvDictionaries(force = false) {
@@ -25,27 +24,32 @@ export async function fetchAvailableCsvDictionaries(force = false) {
     return [];
 }
 
-/**
- * Resolves the controller node for a given DOM textarea
- */
+function getTextareaLabelText(element) {
+    if (!element) return "";
+    const fromLabels = element.labels?.[0]?.textContent?.trim();
+    if (fromLabels) return fromLabels;
+    const widgetWrap = element.closest('[data-part="widget-textarea"]');
+    const wrapLabel = widgetWrap?.querySelector("label")?.textContent?.trim();
+    if (wrapLabel) return wrapLabel;
+    const prev = element.previousElementSibling;
+    if (prev) {
+        if (prev.tagName === "LABEL") return prev.textContent.trim();
+        const nestedLabel = prev.querySelector?.("label")?.textContent?.trim();
+        if (nestedLabel) return nestedLabel;
+    }
+    return "";
+}
+
 export function getNodeForDictionariesElement(element) {
     if (!element) return null;
-    if (element.id) {
-        const match = String(element.id).match(/^v-(\d+)-/);
-        if (match) {
-            const nodeId = Number(match[1]);
-            const graph = app?.graph || app?.rootGraph || window.app?.graph;
-            if (graph) {
-                const node = graph.getNodeById ? graph.getNodeById(nodeId) : graph._nodes?.find(n => n.id === nodeId);
-                if (node && (node.type === "AutocompletePlusDictionariesController" || node.comfyClass === "AutocompletePlusDictionariesController")) {
-                    return node;
-                }
-            }
-        }
+
+    const resolved = getNodeForElement(element);
+    if (resolved && (resolved.type === "AutocompletePlusDictionariesController" || resolved.comfyClass === "AutocompletePlusDictionariesController")) {
+        return resolved;
     }
 
     try {
-        const graph = app?.graph || app?.rootGraph || window.app?.graph;
+        const graph = getAppGraph() || app?.graph || app?.rootGraph || window.app?.graph;
         if (graph && graph._nodes) {
             for (const node of graph._nodes) {
                 if (node.type === "AutocompletePlusDictionariesController" || node.comfyClass === "AutocompletePlusDictionariesController") {
@@ -71,23 +75,24 @@ export function getNodeForDictionariesElement(element) {
     return null;
 }
 
-/**
- * Checks if a DOM element is the extra_tag_files textarea of AutocompletePlusDictionariesController
- */
 export function isDictionariesControllerTextarea(element) {
     if (!element || element.tagName !== "TEXTAREA") return false;
     if (element.dataset?.acCsvPicker === "true" || element.getAttribute("data-ac-csv-picker") === "true") {
         return true;
     }
 
-    // 1. Label check on ComfyUI Vue 3 Frontend
-    const labelText = (element.previousElementSibling?.textContent || element.labels?.[0]?.textContent || "").trim();
+    const labelText = getTextareaLabelText(element);
     if (labelText === "extra_tag_files") {
         element.dataset.acCsvPicker = "true";
         return true;
     }
 
-    // 2. Node resolution
+    const domNodeType = element.closest("[node-type]")?.getAttribute("node-type");
+    if (domNodeType === "AutocompletePlusDictionariesController") {
+        element.dataset.acCsvPicker = "true";
+        return true;
+    }
+
     const node = getNodeForDictionariesElement(element);
     if (node) {
         element.dataset.acCsvPicker = "true";
@@ -97,9 +102,6 @@ export function isDictionariesControllerTextarea(element) {
     return false;
 }
 
-/**
- * Checks if the controller node for this textarea is in 'Override (Use Custom List)' mode
- */
 export function isDictionariesControllerOverrideMode(element) {
     const node = getNodeForDictionariesElement(element);
     if (!node || !node.widgets) return true;
@@ -107,9 +109,36 @@ export function isDictionariesControllerOverrideMode(element) {
     return modeWidget ? modeWidget.value === "Override (Use Custom List)" : true;
 }
 
-/**
- * Synchronizes the visual and interactive disabled state of extra_tag_files widget
- */
+function collectDictionariesTextareas(node, extraWidget) {
+    const textareas = new Set();
+    const addCandidate = (el) => {
+        if (!el) return;
+        if (el.tagName === "TEXTAREA") {
+            textareas.add(el);
+        } else if (typeof el.querySelectorAll === "function") {
+            el.querySelectorAll("textarea").forEach(t => textareas.add(t));
+        }
+    };
+
+    addCandidate(extraWidget?.inputEl);
+    addCandidate(extraWidget?.element);
+
+    const nodeBody = findNodeBodyElement(node.id);
+    if (nodeBody) {
+        nodeBody.querySelectorAll("textarea").forEach(t => {
+            const label = getTextareaLabelText(t);
+            if (!label || label === "extra_tag_files") {
+                textareas.add(t);
+            }
+        });
+    }
+
+    return textareas;
+}
+
+const DICT_ENABLED_PLACEHOLDER = "Click or type to pick available CSV dictionaries...";
+const DICT_DISABLED_TOOLTIP = "Set extra_tag_files_mode to 'Override (Use Custom List)' to edit this list.";
+
 export function syncDictionariesControllerWidgetState(node) {
     if (!node || !node.widgets) return;
     const modeWidget = node.widgets.find(w => w.name === "extra_tag_files_mode");
@@ -117,27 +146,50 @@ export function syncDictionariesControllerWidgetState(node) {
     if (!modeWidget || !extraWidget) return;
 
     const isOverride = modeWidget.value === "Override (Use Custom List)";
-    extraWidget.disabled = !isOverride;
-
-    const textareas = new Set();
-    if (extraWidget.inputEl) textareas.add(extraWidget.inputEl);
-    if (extraWidget.element) textareas.add(extraWidget.element);
-    if (node.id !== undefined) {
-        document.querySelectorAll(`textarea[id^="v-${node.id}-"]`).forEach(t => textareas.add(t));
+    const isLinked =
+        extraWidget.type === "converted-widget" ||
+        !!node.inputs?.some(inp => inp && inp.name === extraWidget.name && inp.link != null);
+    if (!isLinked) {
+        // Legacy LiteGraph hides DOM widget overlays when widget.disabled is true; keep it false there and lock the textarea directly
+        extraWidget.disabled = isVueNodesMode(node) ? !isOverride : false;
     }
 
+    const textareas = collectDictionariesTextareas(node, extraWidget);
     textareas.forEach(textarea => {
+        textarea.dataset.acCsvPicker = "true";
         textarea.disabled = !isOverride;
         textarea.readOnly = !isOverride;
+        textarea.tabIndex = isOverride ? 0 : -1;
+        const wrap = textarea.closest('[data-part="widget-textarea"]');
+        const legacyWrap = !wrap
+            ? (extraWidget.element && extraWidget.element !== textarea ? extraWidget.element : textarea.closest(".dom-widget"))
+            : null;
+
         if (!isOverride) {
             textarea.classList.add("ac-widget-disabled");
-            textarea.setAttribute("title", "Set extra_tag_files_mode to 'Override (Use Custom List)' to edit this list.");
+            textarea.setAttribute("title", DICT_DISABLED_TOOLTIP);
+            textarea.placeholder = DICT_DISABLED_TOOLTIP;
+            if (wrap) {
+                wrap.classList.add("ac-widget-disabled-wrap");
+                wrap.setAttribute("title", DICT_DISABLED_TOOLTIP);
+            }
+            if (legacyWrap) {
+                legacyWrap.setAttribute("title", DICT_DISABLED_TOOLTIP);
+            }
             if (csvDictionaryPicker.target === textarea) {
                 csvDictionaryPicker.hide();
             }
         } else {
             textarea.classList.remove("ac-widget-disabled");
             textarea.removeAttribute("title");
+            textarea.placeholder = DICT_ENABLED_PLACEHOLDER;
+            if (wrap) {
+                wrap.classList.remove("ac-widget-disabled-wrap");
+                wrap.removeAttribute("title");
+            }
+            if (legacyWrap) {
+                legacyWrap.removeAttribute("title");
+            }
         }
     });
 
@@ -146,9 +198,6 @@ export function syncDictionariesControllerWidgetState(node) {
     }
 }
 
-/**
- * Setup lifecycle hooks on nodeType for AutocompletePlusDictionariesController
- */
 export function setupDictionariesControllerNodeHooks(nodeType, nodeData) {
     if (nodeData?.name === "AutocompletePlusDictionariesController") {
         const origOnNodeCreated = nodeType.prototype.onNodeCreated;
@@ -171,11 +220,14 @@ function setupNodeCallbacks(node) {
     if (!node || !node.widgets) return;
 
     node.widgets.forEach(widget => {
+        if (widget.__acDictCbBound) return;
+        widget.__acDictCbBound = true;
         const origCb = widget.callback;
         widget.callback = function() {
             const r = origCb ? origCb.apply(this, arguments) : undefined;
             notifyControllerInteracted(node);
             syncDictionariesControllerWidgetState(node);
+            requestAnimationFrame(() => syncDictionariesControllerWidgetState(node));
             return r;
         };
     });
@@ -184,9 +236,6 @@ function setupNodeCallbacks(node) {
     setTimeout(() => syncDictionariesControllerWidgetState(node), 300);
 }
 
-/**
- * Dedicated, self-contained CSV dictionary picker popup for AutocompletePlusDictionariesController
- */
 class CsvDictionaryPicker {
     constructor() {
         this.target = null;
@@ -196,6 +245,7 @@ class CsvDictionaryPicker {
         this.tagwordStart = 0;
         this.tagwordEnd = 0;
         this.isSelecting = false;
+        this.isMouseDown = false;
 
         this.domContainer = document.createElement("div");
         this.domContainer.className = "autocompleteParent ac-csv-picker-popup";
@@ -219,35 +269,26 @@ class CsvDictionaryPicker {
         this.domContainer.addEventListener("mousedown", (e) => {
             e.preventDefault();
         });
+
+        window.addEventListener("mousedown", () => {
+            this.isMouseDown = true;
+        }, true);
+        window.addEventListener("mouseup", () => {
+            this.isMouseDown = false;
+            if (this.domContainer) {
+                this.domContainer.style.pointerEvents = "auto";
+            }
+        }, true);
     }
 
     detectThemeLuminance() {
-        try {
-            const computedStyle = window.getComputedStyle(this.domContainer);
-            let bg = computedStyle.backgroundColor || "";
-            if (!bg || bg === "rgba(0, 0, 0, 0)" || bg === "transparent") {
-                bg = window.getComputedStyle(document.body).backgroundColor || "";
-            }
-            if (bg.startsWith("rgb")) {
-                const rgb = bg.match(/\d+/g);
-                if (rgb && rgb.length >= 3) {
-                    const r = parseInt(rgb[0], 10);
-                    const g = parseInt(rgb[1], 10);
-                    const b = parseInt(rgb[2], 10);
-                    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-                    if (lum > 0.5) {
-                        this.domContainer.setAttribute("data-theme", "light");
-                        return;
-                    }
-                }
-            }
-        } catch (_) {}
-        this.domContainer.removeAttribute("data-theme");
+        if (isComfyThemeLight()) {
+            this.domContainer.setAttribute("data-theme", "light");
+        } else {
+            this.domContainer.removeAttribute("data-theme");
+        }
     }
 
-    /**
-     * Auto-appends trailing comma and space if refocusing with existing content
-     */
     prepareRefocusComma(element) {
         if (!element || element.disabled || element.readOnly) return;
         const val = (element.value || "").trimEnd();
@@ -269,7 +310,6 @@ class CsvDictionaryPicker {
         const fullVal = this.target.value || "";
         const cursorPos = this.target.selectionStart !== undefined ? this.target.selectionStart : fullVal.length;
 
-        // Comma token boundaries
         const lastComma = fullVal.lastIndexOf(",", cursorPos - 1);
         const start = lastComma === -1 ? 0 : lastComma + 1;
         let nextComma = fullVal.indexOf(",", cursorPos);
@@ -279,16 +319,14 @@ class CsvDictionaryPicker {
         this.tagwordEnd = nextComma;
         const currentToken = fullVal.substring(start, cursorPos).trim().toLowerCase();
 
-        // Collect already selected CSVs
         const selectedSet = new Set(fullVal.split(",").map(s => s.trim().toLowerCase()).filter(Boolean));
         if (currentToken) {
             selectedSet.delete(currentToken);
         }
 
-        // Exclude active primary tag_file (from controller node, or global settings if "Default")
         let effectivePrimaryTagFile = settingValues.tagFile || "danbooru.csv";
         try {
-            const node = getActiveControllerNode("AutocompletePlusDictionariesController");
+            const node = getNodeForDictionariesElement(this.target) || getActiveControllerNode("AutocompletePlusDictionariesController");
             if (node) {
                 const tagFileWidget = node.widgets?.find(w => w.name === "tag_file");
                 if (tagFileWidget && tagFileWidget.value) {
@@ -369,14 +407,8 @@ class CsvDictionaryPicker {
         this.domContainer.style.display = "block";
         this.isVisible = true;
 
-        // Temporarily pass-through pointer events during initial click
-        // so mouseup registers on textarea to retain focus without blur
-        this.domContainer.style.pointerEvents = "none";
-        window.addEventListener("mouseup", () => {
-            if (this.domContainer) {
-                this.domContainer.style.pointerEvents = "auto";
-            }
-        }, { once: true });
+        // Pass through pointer events only while mouse button is held down during focus click
+        this.domContainer.style.pointerEvents = this.isMouseDown ? "none" : "auto";
 
         this.scrollActiveIntoView();
     }
@@ -400,7 +432,6 @@ class CsvDictionaryPicker {
         const visibleBottom = vvTop + vvHeight;
         const visibleRight = vvLeft + vvWidth;
 
-        // Viewport boundary clamping & flip upward if bottom space is constrained
         if (top + rect.height > visibleBottom - 10) {
             const spaceAbove = coords.top;
             const spaceBelow = visibleBottom - (coords.bottom + 6 + vvTop);
@@ -442,9 +473,13 @@ class CsvDictionaryPicker {
 
         this.target.dispatchEvent(new Event("input", { bubbles: true }));
         this.target.dispatchEvent(new Event("change", { bubbles: true }));
+        const ownerNode = getNodeForDictionariesElement(this.target);
+        const ownerWidget = ownerNode?.widgets?.find(w => w.name === "extra_tag_files");
+        if (ownerWidget && ownerWidget.value !== nextVal) {
+            ownerWidget.value = nextVal;
+        }
         this.target.classList.remove("ac-invalid-csv-border");
 
-        // Keep focus and immediately refresh for continuous multi-selection
         this.target.focus();
         this.trigger(this.target);
         this.isSelecting = false;
@@ -513,6 +548,11 @@ class CsvDictionaryPicker {
             element.value = normalized;
             element.dispatchEvent(new Event("input", { bubbles: true }));
             element.dispatchEvent(new Event("change", { bubbles: true }));
+            const ownerNode = getNodeForDictionariesElement(element);
+            const ownerWidget = ownerNode?.widgets?.find(w => w.name === "extra_tag_files");
+            if (ownerWidget && ownerWidget.value !== normalized) {
+                ownerWidget.value = normalized;
+            }
         }
 
         if (tokens.length > 0) {
@@ -539,9 +579,6 @@ class CsvDictionaryPicker {
 
 export const csvDictionaryPicker = new CsvDictionaryPicker();
 
-/**
- * Initializes listeners for AutocompletePlusDictionariesController
- */
 export function setupDictionariesControllerComponent() {
     document.addEventListener("focusin", (e) => {
         if (isDictionariesControllerTextarea(e.target)) {
@@ -557,7 +594,7 @@ export function setupDictionariesControllerComponent() {
 
     document.addEventListener("click", (e) => {
         if (csvDictionaryPicker.justSelectedItem) {
-            return; // Don't close on trailing click event from list selection
+            return; // Ignore trailing click event from list selection
         }
 
         if (isDictionariesControllerTextarea(e.target)) {
@@ -566,7 +603,7 @@ export function setupDictionariesControllerComponent() {
 
             if (isDictionariesControllerOverrideMode(e.target)) {
                 if (csvDictionaryPicker.isVisible && csvDictionaryPicker.target === e.target) {
-                    return; // Already open & active, keep stable
+                    return;
                 }
                 const val = (e.target.value || "").trimEnd();
                 if (val.length > 0 && !val.endsWith(",") && (e.target.selectionStart || 0) >= val.length) {

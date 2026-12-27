@@ -129,13 +129,11 @@ export function adjustParenthesisWeight(tagText, direction, step = 0.05) {
 export function findTagBoundariesForWeight(text, cursor) {
     if (!text || typeof text !== "string") return null;
 
-    // 1. Check if cursor is inside a LoRA <lora:name:weight> or <name:weight>
     const loraMatch = findEnclosingLora(text, cursor, cursor);
     if (loraMatch) {
         return { isLora: true, start: loraMatch.start, end: loraMatch.end, text: loraMatch.text };
     }
 
-    // 2. Check if cursor is inside a Wildcard __name__
     let wcStart = -1;
     for (let i = cursor; i >= 2; i--) {
         if (text.substring(i - 2, i) === '__') { wcStart = i - 2; break; }
@@ -152,13 +150,11 @@ export function findTagBoundariesForWeight(text, cursor) {
         }
     }
 
-    // 3. Already weighted tag (tag:1.x)
     const weightedMatch = findEnclosingParenthesisWeight(text, cursor, cursor);
     if (weightedMatch) {
         return { isAlreadyWeighted: true, start: weightedMatch.start, end: weightedMatch.end, text: weightedMatch.text };
     }
 
-    // 4. Standard Tag Boundary Scan (scanning left and right to delimiters , | { } [ ] \n \r)
     let start = cursor;
     while (start > 0) {
         const c = text[start - 1];
@@ -248,7 +244,6 @@ export function findInnermostEnclosingBrace(text, selStart, selEnd) {
         }
     }
 
-    // Sort innermost enclosing braces first
     const enclosing = pairs
         .filter(p => selStart > p.start && selEnd < p.end)
         .sort((a, b) => (a.end - a.start) - (b.end - b.start));
@@ -302,7 +297,6 @@ export function getTagLandingPositions(text) {
 
         const tokenStart = i;
 
-        // 1. Dynamic Prompt container { ... }
         if (text[i] === '{') {
             let braceEnd = -1;
             let depth = 0;
@@ -341,7 +335,6 @@ export function getTagLandingPositions(text) {
             }
         }
 
-        // 2. LoRA <lora:name:weight>
         if (text[i] === '<') {
             const closeIdx = text.indexOf('>', i);
             if (closeIdx !== -1) {
@@ -351,7 +344,6 @@ export function getTagLandingPositions(text) {
             }
         }
 
-        // 3. Wildcard __name__
         if (text.substring(i, i + 2) === '__') {
             const closeWc = text.indexOf('__', i + 2);
             if (closeWc !== -1) {
@@ -361,7 +353,6 @@ export function getTagLandingPositions(text) {
             }
         }
 
-        // 4. Standard Tag (scan to next delimiter)
         let tagStart = i;
         while (i < text.length && text[i] !== ',' && text[i] !== '\n' && text[i] !== '\r' && (i === tagStart || text[i] !== '{')) {
             i++;
@@ -372,7 +363,6 @@ export function getTagLandingPositions(text) {
             positions.push(trimmedEnd);
         }
 
-        // Ensure index advances
         if (i <= tokenStart) {
             i = tokenStart + 1;
         }
@@ -409,7 +399,6 @@ export function parseTopLevelTokens(line) {
 
         const tokenStart = i;
 
-        // 1. Dynamic Prompt Block { ... }
         if (line[i] === '{') {
             let depth = 0;
             let closeIdx = -1;
@@ -440,7 +429,6 @@ export function parseTopLevelTokens(line) {
                 i = closeIdx + 1;
                 continue;
             } else {
-                // Consume unclosed opening brace
                 i++;
                 continue;
             }
@@ -451,7 +439,6 @@ export function parseTopLevelTokens(line) {
             continue;
         }
 
-        // 2. LoRA < ... >
         if (line[i] === '<') {
             const closeIdx = line.indexOf('>', i);
             if (closeIdx !== -1) {
@@ -466,7 +453,6 @@ export function parseTopLevelTokens(line) {
             }
         }
 
-        // 3. Normal / Weighted Tag up to next comma
         while (i < line.length && line[i] !== ',' && line[i] !== '\n' && line[i] !== '\r') {
             if (i > tokenStart && (line[i] === '{' || line[i] === '}')) break;
             i++;
@@ -485,7 +471,6 @@ export function parseTopLevelTokens(line) {
             });
         }
 
-        // Ensure index advances
         if (i <= tokenStart) {
             i = tokenStart + 1;
         }
@@ -506,7 +491,6 @@ export function shiftTokensInScope(scopeText, selStart, selEnd, direction) {
     const tokens = parseTopLevelTokens(scopeText);
     if (tokens.length === 0) return { text: scopeText, cursor: selStart, selectionStart: selStart, selectionEnd: selEnd };
 
-    // Selection movement
     if (selStart < selEnd) {
         const chunk = scopeText.substring(selStart, selEnd);
         const trimmedChunk = chunk.trim();
@@ -519,7 +503,6 @@ export function shiftTokensInScope(scopeText, selStart, selEnd, direction) {
             return { text: scopeText, cursor: selStart, selectionStart: selStart, selectionEnd: selEnd };
         }
 
-        // Sub-token extraction
         if (selectedTokens.length === 1) {
             const tok = selectedTokens[0];
             const clampedStart = Math.max(tok.start, selStart);
@@ -557,7 +540,6 @@ export function shiftTokensInScope(scopeText, selStart, selEnd, direction) {
             }
         }
 
-        // Token block movement
         const firstSelTok = selectedTokens[0];
         const lastSelTok = selectedTokens[selectedTokens.length - 1];
         const firstIdx = tokens.indexOf(firstSelTok);
@@ -610,7 +592,6 @@ export function shiftTokensInScope(scopeText, selStart, selEnd, direction) {
         }
     }
 
-    // Single cursor swap
     const cursor = selStart;
     let activeTokenIndex = -1;
     for (let idx = 0; idx < tokens.length; idx++) {
@@ -663,7 +644,7 @@ export function shiftTokensInScope(scopeText, selStart, selEnd, direction) {
 export function shiftTagAtCursor(text, selStart, selEnd, direction) {
     if (!text) return { text, cursor: selStart, selectionStart: selStart, selectionEnd: selEnd };
 
-    // Backward compatibility if called as shiftTagAtCursor(text, cursor, direction)
+    // Support legacy signature shiftTagAtCursor(text, cursor, direction)
     if (typeof direction === "undefined" && typeof selEnd === "string") {
         direction = selEnd;
         selEnd = selStart;
@@ -672,12 +653,10 @@ export function shiftTagAtCursor(text, selStart, selEnd, direction) {
         selEnd = selStart;
     }
 
-    // Check enclosing brace container
     const braceBlock = findInnermostEnclosingBrace(text, selStart, selEnd);
 
     if (braceBlock) {
         if (braceBlock.hasPipe) {
-            // Case 1: Alternation container {opt1|opt2|...}
             const inner = text.substring(braceBlock.start + 1, braceBlock.end - 1);
             const rawOptions = braceBlock.rawOptions || splitDynamicPromptOptions(inner);
             const options = [];
@@ -762,7 +741,6 @@ export function shiftTagAtCursor(text, selStart, selEnd, direction) {
                 selectionEnd: newOptOffset + activeOpt.raw.length
             };
         } else {
-            // Case 2: Comma-delimited container {tag1, tag2, ...}
             const innerOffset = braceBlock.start + 1;
             const inner = text.substring(innerOffset, braceBlock.end - 1);
             const relSelStart = selStart - innerOffset;
@@ -770,7 +748,7 @@ export function shiftTagAtCursor(text, selStart, selEnd, direction) {
 
             const res = shiftTokensInScope(inner, relSelStart, relSelEnd, direction);
             if (res.text === inner) {
-                // Keep selection adjusted to global coords when at boundary
+                // Keep selection in global coords when already at boundary
                 return {
                     text,
                     cursor: res.cursor + innerOffset,
@@ -792,7 +770,6 @@ export function shiftTagAtCursor(text, selStart, selEnd, direction) {
         }
     }
 
-    // Case 3: Global / Top-level scope
     return shiftTokensInScope(text, selStart, selEnd, direction);
 }
 
@@ -892,7 +869,6 @@ export function handlePromptKeyDown(event) {
         return;
     }
 
-    // Master Switch check
     const masterEnabled = settingValues.enableHotkeyEnhance !== undefined ? settingValues.enableHotkeyEnhance : true;
     if (!masterEnabled) return;
 
@@ -900,7 +876,6 @@ export function handlePromptKeyDown(event) {
     const isAlt = event.altKey;
     const isShift = event.shiftKey;
 
-    // 1. Ctrl + Up / Down: Full-tag selection and LoRA / Embedding weight adjustment
     if (isCtrl && !isAlt && !isShift && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
         const enabled = settingValues.enableTagWeightHotkey !== undefined ? settingValues.enableTagWeightHotkey : true;
         if (!enabled) return;
@@ -910,7 +885,6 @@ export function handlePromptKeyDown(event) {
         const selEnd = textarea.selectionEnd;
         const direction = event.key === "ArrowUp" ? "up" : "down";
 
-        // LoRA tag adjustment
         const loraMatch = findEnclosingLora(text, selStart, selEnd);
         if (loraMatch) {
             event.preventDefault();
@@ -946,7 +920,6 @@ export function handlePromptKeyDown(event) {
             return;
         }
 
-        // Parenthesis-weighted tag adjustment
         const weightedMatch = findEnclosingParenthesisWeight(text, selStart, selEnd);
         if (weightedMatch) {
             event.preventDefault();
@@ -986,7 +959,6 @@ export function handlePromptKeyDown(event) {
             return;
         }
 
-        // Unweighted tag adjustment
         let targetStart = selStart;
         let targetEnd = selEnd;
         let targetText = "";
@@ -1048,7 +1020,6 @@ export function handlePromptKeyDown(event) {
         return;
     }
 
-    // 2. Ctrl + Left / Right: Tag-by-tag navigation
     if (isCtrl && !isAlt && !isShift && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
         const enabled = settingValues.enableTagJumpHotkey !== undefined ? settingValues.enableTagJumpHotkey : true;
         if (!enabled) return;
@@ -1069,7 +1040,6 @@ export function handlePromptKeyDown(event) {
         return;
     }
 
-    // 3. Alt + Left / Right: Tag reordering / swapping
     if (isAlt && !isCtrl && !isShift && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
         const enabled = settingValues.enableTagSwapHotkey !== undefined ? settingValues.enableTagSwapHotkey : true;
         if (!enabled) return;
@@ -1175,7 +1145,7 @@ export function handleTagSwapHistoryInput(event) {
 
 export function attachHotkeysToTextarea(textarea) {
     if (!textarea || textarea._hasTagHotkeysAttached) return;
-    textarea.addEventListener("keydown", handlePromptKeyDown, true); // Capture phase
+    textarea.addEventListener("keydown", handlePromptKeyDown, true);
     textarea.addEventListener("input", handleTagSwapHistoryInput, true);
     textarea._hasTagHotkeysAttached = true;
     textarea._hasTagSwapHistoryAttached = true;

@@ -4,7 +4,7 @@
 
 ![](./assets/comfy/banner.png)
 
-## English · [日本語](README_jp.md)
+## English · [日本語](README.ja.md)
 
 Tag autocomplete, prompt formatting, and dynamic prompt expansion extension for [ComfyUI](https://github.com/comfyanonymous/ComfyUI).
 
@@ -40,22 +40,23 @@ Clone or copy this repository into the `custom_nodes` folder of ComfyUI.
 ### 1. Tag Autocomplete
 
 - **Tag, Alias & Translation Search**: Search across Danbooru and e621 tags, aliases, and translations in real time.
-- **Category Colors**: Follows Danbooru color conventions (General, Artist, Copyright, Character, Meta).
+- **Category Colors**: Follows Danbooru color conventions (General, Artist, Copyright, Character, Meta), and additionally supports Species and Lore when an e621 dictionary is loaded.
 - **Special Prefix Completions**:
-    - `<lora:` &rarr; Lists imported LoRAs with subfolder navigation and preview thumbnails.
-    - `embedding:` / `emb:` &rarr; Lists imported Textual Inversion embeddings.
+    - `<lora:` &rarr; Lists imported LoRAs with subfolder navigation and preview thumbnails (supports static images as well as `.mp4` / `.webm` videos and `.gif` animations; video playback is configurable via `Preview Animation Mode`, while GIFs loop natively).
+    - `embedding:` / `emb:` &rarr; Lists imported Textual Inversion embeddings with preview thumbnails (images, videos, and GIFs).
     - `__` &rarr; Navigates wildcard files and folders. Entering a path with a trailing slash (e.g. `__folder/file/`) lists the file's individual lines for direct selection.
     - `@` &rarr; Supports searching and inserting dedicated artist syntax when using Anima models. (When Anima Mode is active, selecting artist tags from regular searches will also automatically prepend `@`.)
-    - `/artist`, `/character`, `/copyright`, `/general`, `/meta`, `/danbooru`, `/e621` &rarr; Filters search results by category or dictionary. Supports multi-tier slash chaining (e.g. `/danbooru /artist query` or `/danbooru artist query`).
+    - `/artist`, `/character`, `/copyright`, `/general`, `/meta`, `/species`, `/lore`, `/danbooru`, `/e621` &rarr; Filters search results by category (short aliases such as `/art`, `/char`, `/copy`, `/gen`, `/spec` are also supported; `/species` and `/lore` are available when an e621 dictionary is loaded) or by any loaded dictionary filename. Supports multi-tier slash chaining (e.g. `/danbooru /artist query` or `/danbooru artist query`).
 - **Wiki Links**: Press `F1` or click the `WIKI` button next to Danbooru/e621 tags to open their wiki page.
 - **LoRA Manager Integration (Trigger Words & LoRA Details View)**:
   When [ComfyUI-Lora-Manager](https://github.com/willmiao/ComfyUI-Lora-Manager) is available, Autocomplete++ links with it to provide:
-    - `<trigger:` &rarr; Lists trigger words for all LoRAs currently loaded in the active workflow. Hovering/selecting shows preview cards and compound prompt preset cards. Clicking **"Insert Full Set ↵"** on a preset card inserts the complete prompt preset directly.
-    - **LoRA Details View**: Press `F1` or click the `INFO` button on a trigger word suggestion to open the dedicated LoRA details view (if multiple active LoRAs share a trigger word, a LoRA selector menu appears first; press number keys `1`–`9` to open local details, or `Ctrl + 1`–`9` to open external pages):
+    - `<trigger:` &rarr; Lists trigger words for all LoRAs currently loaded in the active workflow (matching trigger words also appear automatically in regular tag searches with a `Trigger` badge). Hovering/selecting shows preview cards and compound prompt preset cards. Clicking **"Insert Full Set ↵"** on a preset card inserts the complete prompt preset directly.
+    - **Interactive Preview Cards & Badges**: Floating thumbnail cards (for both `<lora:` and `<trigger:` suggestions) display base model tags and external link icons (Civitai / Hugging Face). Clicking a thumbnail opens that LoRA directly in LoRA Manager in a new tab (for multi-LoRA trigger preview cards, clicking the card header opens all associated LoRAs).
+    - **LoRA Details View**: Press `F1` or click the `INFO` button on a trigger word suggestion to open the dedicated LoRA details view (when multiple active LoRAs share a trigger word or when an external link is available, a LoRA selector menu appears first; press number keys `1`–`9` to open local details, or `Ctrl + 1`–`9` to open external pages):
         - **Basic Information**: Displays filename, file path (with copy button), base model, version, file size, and external links (Civitai / Hugging Face).
         - **Usage Parameters & Notes**: Shows user notes, as well as recommended strength, clip settings, and model descriptions if configured or cached in LoRA Manager.
         - **Trigger Words & Presets**: Displays trigger word chips (click to copy individual tags, or click "Copy All") and compound prompt presets with one-click copy buttons.
-        - **Showcase Gallery & Metadata**: Browse local preview and remote showcase images (using `Left` / `Right` arrow keys or thumbnail strip). Click any image to display the **Generation Metadata** overlay (prompt, negative prompt, sampler, seed, steps, CFG, etc.) with copy buttons.
+        - **Showcase Gallery & Metadata**: Browse local preview and remote showcase images (using `Left` / `Right` arrow keys, clicking the left/right edges, or using the thumbnail strip). For images with embedded metadata (marked with a `Generation Meta` badge), click the center of the image to display the **Generation Metadata** overlay (prompt, negative prompt, sampler, seed, steps, CFG, etc.) with copy buttons.
         - **Open in LoRA Manager**: Direct footer link to locate the LoRA in LoRA Manager.
 
 <div align="center">
@@ -71,11 +72,10 @@ Clone or copy this repository into the `custom_nodes` folder of ComfyUI.
 
 - **Seed-Linked, Sequential & Fixed Last Choice Modes**:
     - **Follow Seed**: Dynamic prompt choices and wildcard sampling can follow the generation seed to maintain reproducible generation results.
-    - **Keep Last Choice**: Reuses the exact choices sampled from the previous generation as long as the KSampler master seed remains unchanged. This allows you to lock in a desired random combination while fine-tuning prompts or running multi-pass workflows (e.g. Hires.fix, ADetailer).
+    - **Keep Last Choice**: Reuses the exact choices sampled from the previous generation as long as the workflow's master seed (e.g. KSampler, RandomNoise, or a Seed node) remains unchanged. This allows you to lock in a desired random combination while fine-tuning prompts or running multi-pass workflows (e.g. Hires.fix, ADetailer).
     - **Sequential**: Cycles through wildcard lines in sequential order across successive generation runs.
     - **Restore Choices on PNG Import (Experimental)**: When importing or dropping a generated PNG into ComfyUI while **Keep Last Choice** and this feature are active, Autocomplete++ automatically recovers the exact dynamic prompt choices and wildcard selections from that image. As long as the master seed remains unchanged, subsequent generations will reuse the restored choices instead of re-rolling.
-        - _Operation Modes_: To capture third-party image and workflow imports, this feature observes browser network responses (`fetch`). During observation, unrelated requests in browser DevTools may attribute their call stack origin to this extension's wrapper, which can complicate network debugging (standard request behavior and payloads are not modified, and disabling the feature completely restores original behavior). You can choose between `Lite` (default; observes requests temporarily only during import sessions to minimize DevTools overhead) and `Full` (continuous observation for broader third-party compatibility). If you frequently debug frontend network traffic, keeping this feature disabled is recommended.
-        - _Note_: Only dynamic prompt choices and locally installed wildcard items can be restored. Workflows loaded from `.json` files or PNGs without embedded prompt metadata are not supported. Additionally, due to differences in hardware and runtime environments, full reproducibility of generated images cannot be guaranteed across different systems.
+        - _Note_: Works with local PNG imports (drag-and-drop, paste, or file open), ComfyUI history/queue imports, and third-party gallery/workflow extensions that expose PNG metadata (`workflow` and `prompt`) or PNG image responses. Only dynamic prompt choices and locally installed wildcard items can be restored. Workflows loaded from `.json` files or PNGs without embedded `prompt` metadata are not supported. Additionally, due to differences in hardware and runtime environments, full reproducibility of generated images cannot be guaranteed across different systems.
 - **Multi-Pass Consistency**: Ensures Pass 1, Hires.fix, and ADetailer/FaceDetailer passes receive identical sampled choices within the same generation run.
 - **Supported Syntax**:
     - **Choices**: `{red hair | blue hair | green hair}` &rarr; Randomly picks 1 option (e.g. `red hair`)
@@ -83,6 +83,7 @@ Clone or copy this repository into the `custom_nodes` folder of ComfyUI.
     - **Combinations**: `{2$$red | blue | green}` &rarr; Picks 2 distinct items joined by comma (e.g. `red, green`)
     - **Custom Separators**: `{1-3$$ and $$apples | bananas | oranges}` &rarr; Picks 1 to 3 items joined by custom separator (e.g. `apples and oranges`)
     - **Wildcards**: `__clothing/dresses__` &rarr; Expands a line from the wildcard file (can also be nested inside dynamic prompt choices; supports `.txt`)
+    - **Comments**: `// single-line comment` and `/* multi-line comment */` &rarr; Automatically stripped before generation while kept intact in the prompt box on canvas.
     - **Literal Escaping**: `\{`, `\}`, and `\__` &rarr; Escapes braces and double underscores to output literal characters without triggering expansion.
     - **Safe Preservation**: Non-choice braces (such as JSON structures `{"key": "value"}` or single tokens without `|` or `$$`) are preserved as literals.
 
@@ -99,7 +100,7 @@ Clone or copy this repository into the `custom_nodes` folder of ComfyUI.
     - Jumps the cursor across tag ends (landing right before commas, pipes, or brackets).
     - Navigates through individual options inside `{a|b|c}` choices.
 - **Tag Swapping / Reordering (`Alt + Left / Right`)**:
-    - Swaps the current tag with its left or right neighbor while keeping cursor focus on the moved tag.
+    - Swaps the current tag with its left or right neighbor while keeping cursor focus on the moved tag. When multiple tags are selected, moves the selected block together; when part of a tag is selected, extracts and moves it as its own tag.
     - Confines reordering inside `{a|b|c}` options without leaking outside.
     - Jumps over `{a|b|c}`, `<lora:...>`, and `__wildcard__` blocks as single units.
 - **Auto-Close Curly Braces**:
@@ -107,6 +108,7 @@ Clone or copy this repository into the `custom_nodes` folder of ComfyUI.
     - Typing `{` with text selected wraps the selection in braces.
     - Typing `}` right before an existing `}` moves the cursor past it instead of inserting a duplicate.
     - Pressing `Backspace` between empty braces `{}` deletes both braces at once.
+- **Undo / Redo Support**: Weight adjustments, tag swaps, and auto-closed braces all work with standard undo/redo (`Ctrl + Z` / `Ctrl + Y`).
 
 ---
 
@@ -121,7 +123,7 @@ Clone or copy this repository into the `custom_nodes` folder of ComfyUI.
 - **Exclusions & Protection**:
     - Preserves emoticons and kaomojis (e.g. `^_^`, `>_<`, `-_-`, `|_|`, `o_o;`, `ಠ_ಠ`, `ಥ_ಥ`, `<|>_<|>`).
     - Preserves `<lora:...>`, `embedding:...`, `__wildcard__` syntax.
-    - Keep Underscores Configuration: Specify tags in **Settings &rarr; Formatting &rarr; Keep Underscores for Tags** (e.g. `custom_tag`, `special_style`) to exempt them from space replacement and preserve literal underscores.
+    - Keep Underscores Configuration: Specify tags in **Settings &rarr; Formatting &rarr; Keep Underscores for Tags** (e.g. `custom_tag`, `special_style`) to exempt them from space replacement and preserve literal underscores during both autocomplete insertion and auto-formatting on blur.
     - Formats sub-tags inside `{a|b|c}` options without breaking choice syntax.
 
 ---
@@ -130,6 +132,7 @@ Clone or copy this repository into the `custom_nodes` folder of ComfyUI.
 
 - **Favorite Tags**: Tracks tag usage frequency to prioritize frequently used tags in suggestions (displayed with a `Favor` badge).
 - **Settings Controls**: Max stored favorites can be adjusted, auto-aged, or cleared directly from settings.
+- **Persistent Storage**: Settings and favorite tag history are saved on the ComfyUI server in addition to the browser, so they remain available across browsers or after clearing browser cache.
 
 ---
 
@@ -156,7 +159,7 @@ Autocomplete++ provides 4 optional standalone controller nodes located under the
 - **`Autocomplete++ Wildcard & Dynamic Controller`**:
     - Overrides Prompt Expansion Engine (`Enabled` / `Disabled`), Wildcard Mode (`Random` / `Follow Seed` / `Keep Last Choice` / `Sequential`), and Dynamic Prompt Mode (`Random` / `Follow Seed` / `Keep Last Choice`).
 - **`Autocomplete++ Formatting Controller`**:
-    - Overrides Anima artist mode (`@`), auto-insert comma, underscore-to-space replacement, parenthesis escaping, auto-closing curly braces, auto-format on blur, comma spacing, trailing comma trimming, underscore replacement, and provides custom Keep Underscores tag entries (`Append to Global List` or `Override Global List`).
+    - Overrides Anima artist mode (`@`), insertion formatting (auto-insert comma, underscore-to-space replacement, parenthesis escaping, auto-closing curly braces), auto-format on blur rules (master toggle, comma spacing, prompt/line trailing comma trimming, underscore replacement), and custom Keep Underscores tag entries (`Append to Global List` or `Override Global List`).
 - **`Autocomplete++ Integrations Controller`**:
     - Overrides LoRA & Embedding suggestion availability, LoRA path completion mode, and LoRA Manager trigger word / preview integration behavior.
 - **`Autocomplete++ Dictionaries Controller`**:
@@ -172,9 +175,9 @@ Autocomplete++ provides 4 optional standalone controller nodes located under the
 
 - **Single Controller Behavior**: When only one controller of a given type exists on the canvas, no badge is displayed to keep the interface clean.
 - **Multiple Controllers Display**: When multiple controllers of the same type exist on canvas:
-    - The currently active controller displays an **`Active`** pill badge in its bottom bar.
-    - Overridden duplicate controllers display an **`Inactive`** pill badge with a tooltip showing which node is in control. Clicking the **`Inactive`** badge switches control to that node.
-- **UI Compatibility Note**: The visual status badge is currently supported on Node 2.0. The priority arbitration and Mute/Bypass logic itself functions identically on legacy frontends, though the visual badge is not rendered in the legacy UI.
+    - The currently active controller displays an **`Active`** pill badge aligned to the bottom-right of the node.
+    - Overridden duplicate controllers display an **`Inactive`** pill badge with a tooltip showing which node is in control. Clicking an enabled **`Inactive`** badge switches control to that node (muted/bypassed nodes display a non-clickable muted badge).
+- **UI Compatibility**: Supported on both Node 2.0 and the classic LiteGraph UI.
 
 ---
 
@@ -186,7 +189,7 @@ Autocomplete++ provides 4 optional standalone controller nodes located under the
 | **`Up`** / **`Down`**                | Autocomplete popup open                    | Navigate suggestions                                    |
 | **`PageUp`** / **`PageDown`**        | Autocomplete popup open                    | Jump up / down by 5 suggestions                         |
 | **`Esc`** / **`Left`** / **`Right`** | Autocomplete popup open                    | Close active suggestion popup                           |
-| **`F1`**                             | Danbooru/e621 tag or trigger word selected | Open Danbooru/e621 Wiki, or open LoRA details / Civitai |
+| **`F1`**                             | Danbooru/e621 tag or trigger word selected | Open Danbooru/e621 Wiki, or LoRA details / Civitai / HF |
 | **`1` – `9`**                        | Trigger word LoRA selector menu open       | Open local LoRA details for corresponding LoRA          |
 | **`Ctrl + 1` – `9`**                 | Trigger word LoRA selector menu open       | Open Civitai / HF page for corresponding LoRA           |
 | **`Left` / `Right`**                 | LoRA details view open                     | Navigate showcase images in gallery                     |
@@ -236,7 +239,7 @@ __backgrounds/scenery__, __clothing/dresses__
 
 ## Custom Dictionaries and Wildcards
 
-> This extension only includes basic dictionaries csv files. To use features like tag translations or wildcards, please prepare the corresponding `.csv` or `.txt` files and place them into the respective directories described below.
+> This extension includes basic dictionary CSV files (`danbooru.csv`, `e621.csv`, `EnglishDictionary.csv`, and `ExtraQualityTags.csv`). To use features like tag translations or wildcards, please prepare the corresponding `.csv` or `.txt` files and place them into the respective directories described below.
 
 ### Custom Tag CSV Files
 
@@ -259,15 +262,18 @@ tag,translation
 long_hair,ロングヘア
 ```
 
-Then select your translation file in **ComfyUI Settings &rarr; Autocomplete++ &rarr; Translation &rarr; Translation File**.
+Then select your translation file in **ComfyUI Settings &rarr; Autocomplete++ &rarr; Tags & Dictionaries &rarr; Translation File**.
 
 ### Wildcard Files
 
 Place `.txt` files in any of these locations:
 
+- `ComfyUI-Autocomplete-Plus-Plus/tags/wildcards/`
 - `ComfyUI-Autocomplete-Plus-Plus/wildcards/`
 - `ComfyUI/wildcards/`
 - Any custom node wildcards folder (e.g. `ComfyUI/custom_nodes/*/wildcards/`)
+
+Lines starting with `#` inside `.txt` files are treated as comments and ignored.
 
 ---
 
@@ -277,30 +283,31 @@ Access settings via the ComfyUI Settings Dialog under **Autocomplete++**:
 
 1. **Autocomplete**:
     - `Enable Autocomplete`: Toggle tag completion on/off.
-    - `LoRA Weight Step`: Configures the weight adjustment step for LoRAs when pressing `Ctrl + Up / Down` (slider from 0.05 to 0.50, default: 0.05).
-    - `Tag / Embedding Weight Step`: Configures the weight adjustment step for standard tags and embeddings when pressing `Ctrl + Up / Down` (slider from 0.05 to 0.50, default: 0.05).
     - `Insert Suggestion with`: Select `Tab` and/or `Enter` to insert suggestions.
+    - `Tag / Embedding Weight Step`: Configures the weight adjustment step for standard tags and embeddings when pressing `Ctrl + Up / Down` (slider from 0.05 to 0.50, default: 0.05).
+    - `LoRA Weight Step`: Configures the weight adjustment step for LoRAs when pressing `Ctrl + Up / Down` (slider from 0.05 to 0.50, default: 0.05).
     - `Ignore Nodes`: Specify node types or keywords (comma-separated) where Autocomplete++ is disabled.
     - `Override Nodes`: Specify node types or keywords (comma-separated) to prioritize Autocomplete++ on.
     - `Enable Console Debug Logs`: Outputs debug logs to the browser console.
 2. **Display**:
-    - `Floating Preview Card Position`: Position of LoRA/Embedding thumbnails (`Left`, `Right`, `Disabled`).
+    - `Floating Preview Card Position`: Position of floating preview cards for LoRA/Embedding thumbnails and trigger word previews/presets (`Left`, `Right`, `Disabled`).
+    - `Preview Animation Mode`: Controls playback for video thumbnails (`.mp4` / `.webm`) on LoRA/Embedding preview cards (`Hover to Play`, `Always Play`, `Static`; default: `Hover to Play`).
     - `Max Suggestions Count`: Number of suggestions shown in the dropdown list (default: 15).
-    - `Show Wiki Badge`: Displays the clickable `WIKI` button next to tags with wiki entries (currently supports Danbooru and e621 dictionaries; CSV filename must contain "danbooru" or "e621").
+    - `Show 'wiki' Badge`: Displays the clickable `WIKI` button next to tags with wiki entries (currently supports Danbooru and e621 dictionaries; CSV filename must contain "danbooru" or "e621").
     - `Prioritize Frequently Used Tags (Favor)`: Boosts frequently used tags in suggestions with a `Favor` badge.
     - `Favor Threshold / Validity / Capacity`: Configure min usage count, validity days, and storage capacity for favorites.
     - `Clear Favor History`: Clears stored tag usage history.
 3. **Formatting**:
     - `Anima Artist '@' Prefix Mode`: Controls `@` artist prefix handling (`Auto`, `Enabled`, `Disabled`).
     - `Auto-Insert Comma`: Automatically appends a comma and space after inserting a tag.
-    - `Replace Underscore with Space`: Replaces underscores with spaces on tag insertion.
+    - `Replace '_' with Space`: Replaces underscores with spaces on tag insertion.
     - `Escape Parentheses`: Automatically escapes literal parentheses (e.g. `tag (qualifier)` &rarr; `tag \(qualifier\)`).
     - `Auto-Close Curly Braces`: Automatically inserts the closing brace `}` when typing `{`.
     - `Auto Format on Blur`: Formats prompt text when textarea loses focus.
     - `Auto Format Rules`: Individual toggles for space after comma, trim prompt end comma, trim line end comma, and replace underscores with spaces.
-    - `Keep Underscores for Tags`: Specify tags (comma-separated) to exempt from underscore replacement and preserve literal underscores.
+    - `Keep Underscores for Tags`: Specify tags (comma-separated) to exempt from underscore replacement and preserve literal underscores during both autocomplete insertion and auto-formatting on blur.
 4. **Models & Integrations**:
-    - `Enable LoRAs and Embeddings`: Toggle `<lora:` and `embedding:` completions on/off.
+    - `Enable LoRA and Embedding Suggestions`: Toggle `<lora:` and `embedding:` completions on/off.
     - `LoRA Path Completion Mode`: Controls whether LoRA suggestions insert clean filenames or full relative paths (`Auto`, `Filename Only`, `Full Path`).
     - `LoRA Manager Integration`: Controls LoRA Manager API trigger words sniffing, fallback previews, and LoRA details view integration (`Auto`, `Enabled`, `Disabled`).
 5. **Shortcuts & Interaction**:
@@ -311,15 +318,14 @@ Access settings via the ComfyUI Settings Dialog under **Autocomplete++**:
     - `Extra Tag Files`: Multi-select dropdown for loading additional tag CSV dictionaries.
     - `Translation File`: Selects translation CSV file loaded from `tags/translations/`.
 7. **Translation**:
-    - `Search by Translation`: Allows searching tags by their translated names.
+    - `Search by Translation / Local Name`: Allows searching tags by their translated names.
     - `Show Translations in Suggestions`: Displays translated names next to English tags in suggestions.
-    - `Old 3-column format`: Compatibility toggle for legacy 3-column translation CSVs.
+    - `Translation uses old 3-column format`: Compatibility toggle for legacy 3-column translation CSVs.
 8. **Wildcards & Dynamic Prompts**:
     - `Enable Prompt Expansion Engine`: Toggle prompt expansion engine on/off.
     - `Wildcards Mode`: Controls wildcard sampling behavior (`Random`, `Follow Seed`, `Keep Last Choice`, `Sequential`).
     - `Dynamic Prompts Mode`: Controls dynamic prompt choices behavior (`Random`, `Follow Seed`, `Keep Last Choice`).
-    - `Restore Choices on PNG Import`: Toggle restoring choices from imported PNG metadata (experimental, default: disabled).
-    - `PNG Import Interception Mode`: Controls network observation behavior for imports (`Lite`: temporary session observation / `Full`: continuous observation).
+    - `Restore Choices on PNG Import (Experimental)`: Toggle restoring choices from imported PNG metadata (default: disabled).
 
 ---
 

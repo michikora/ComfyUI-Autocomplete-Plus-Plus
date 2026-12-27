@@ -13,15 +13,10 @@ TRANSLATIONS_DIR = os.path.normpath(os.path.join(TAGS_DIR, "translations"))
 DATA_DIR = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", "data"))
 
 def get_available_tag_files():
-    """
-    Scans tags/ directory for primary/extra tag CSVs,
-    and tags/translations/ directory for translation CSVs.
-    """
     tag_files = []
     translation_files = []
     seen = set()
 
-    # 1. Scan primary/extra tag files in tags/ (and data/ fallback)
     for search_dir in [TAGS_DIR, DATA_DIR]:
         if os.path.exists(search_dir):
             for file in os.listdir(search_dir):
@@ -34,7 +29,6 @@ def get_available_tag_files():
                         "is_translation": False,
                     })
 
-    # 2. Scan translation files in tags/translations/
     if os.path.exists(TRANSLATIONS_DIR):
         for file in os.listdir(TRANSLATIONS_DIR):
             full_path = os.path.join(TRANSLATIONS_DIR, file)
@@ -112,9 +106,6 @@ def find_file_path(filename):
 @server.PromptServer.instance.routes.get("/autocomplete-plus-plus/tags/list")
 @server.PromptServer.instance.routes.get("/autocomplete-plus/tags/list")
 async def get_tags_list(_request):
-    """
-    Returns list of all available tag and translation CSV files.
-    """
     try:
         tag_files, translation_files = get_available_tag_files()
         tag_names = [f["filename"] for f in tag_files]
@@ -137,9 +128,6 @@ _tag_line_count_cache: dict[str, tuple[int, int, int]] = {}
 @server.PromptServer.instance.routes.get("/autocomplete-plus-plus/tags/file/{filename}")
 @server.PromptServer.instance.routes.get("/autocomplete-plus/tags/file/{filename}")
 async def get_tag_file(request):
-    """
-    Serves a specific tag or translation CSV/JSON file.
-    """
     filename = request.match_info.get("filename", "")
     file_path = find_file_path(filename)
 
@@ -171,9 +159,6 @@ async def get_tag_file(request):
 @server.PromptServer.instance.routes.get("/autocomplete-plus/models/loras")
 @server.PromptServer.instance.routes.get("/autocomplete-plus/loras")
 async def get_loras(_request):
-    """
-    Returns list of local LoRA models available in ComfyUI with exact extensions.
-    """
     try:
         loras = folder_paths.get_filename_list("loras")
         return web.json_response([f.replace("\\", "/") for f in loras])
@@ -187,9 +172,6 @@ async def get_loras(_request):
 @server.PromptServer.instance.routes.get("/autocomplete-plus/models/embeddings")
 @server.PromptServer.instance.routes.get("/autocomplete-plus/embeddings")
 async def get_embeddings(_request):
-    """
-    Returns list of local Embedding models available in ComfyUI with exact extensions.
-    """
     try:
         embeddings = folder_paths.get_filename_list("embeddings")
         return web.json_response([f.replace("\\", "/") for f in embeddings])
@@ -222,9 +204,6 @@ def get_wildcard_candidate_dirs(comfy_dir=None):
 @server.PromptServer.instance.routes.get("/autocomplete-plus-plus/models/wildcards")
 @server.PromptServer.instance.routes.get("/autocomplete-plus/models/wildcards")
 async def get_wildcards(_request):
-    """
-    Returns list of local Wildcard files if any wildcards directory exists.
-    """
     wildcards = []
     try:
         candidate_paths = get_wildcard_candidate_dirs()
@@ -247,9 +226,6 @@ async def get_wildcards(_request):
 @server.PromptServer.instance.routes.get("/autocomplete-plus-plus/wildcards/all-data")
 @server.PromptServer.instance.routes.get("/autocomplete-plus/wildcards/all-data")
 async def get_all_wildcard_data(_request):
-    """
-    Returns full content map for all detected wildcards { [cleanName]: [lines] }.
-    """
     result = {}
     try:
         candidate_paths = get_wildcard_candidate_dirs()
@@ -286,9 +262,6 @@ async def get_all_wildcard_data(_request):
 @server.PromptServer.instance.routes.get("/autocomplete-plus-plus/wildcards/content")
 @server.PromptServer.instance.routes.get("/autocomplete-plus/wildcards/content")
 async def get_wildcard_content(request):
-    """
-    Returns text lines inside a given wildcard file.
-    """
     name = request.rel_url.query.get("name", "").strip()
     if not name:
         return web.json_response({"success": True, "lines": []})
@@ -347,10 +320,8 @@ GENERIC_COVER_NAMES = [
 ]
 
 
+# Strip known model extensions without breaking version dots (e.g. foo_v1.0)
 def strip_model_extension(name: str) -> str:
-    """
-    Safely strips only known model extensions without corrupting version dots (e.g. 'foo_v1.0' remains intact).
-    """
     if not name:
         return ""
     clean = name.replace("\\", "/").strip("/")
@@ -414,15 +385,10 @@ def _get_model_filename_index(folder_type: str) -> tuple[dict[str, list[str]], d
 
 
 def find_image_in_directory(dir_path: str, base_names: list[str]) -> str | None:
-    """
-    Checks for candidate preview media (video, gif, or image) in a directory using
-    mtime-cached directory scanning with dynamic-first priority.
-    """
     lower_map = _get_dir_lower_file_map(dir_path)
     if not lower_map:
         return None
 
-    # Match specific base names with prioritized extensions
     for base in base_names:
         base_l = base.lower()
         for ext in PREVIEW_EXTS:
@@ -435,7 +401,6 @@ def find_image_in_directory(dir_path: str, base_names: list[str]) -> str | None:
                 except Exception:
                     continue
 
-    # Match generic cover names if the directory itself is a dedicated model folder
     for gen in GENERIC_COVER_NAMES:
         for ext in (".mp4", ".webm", ".gif", ".png", ".jpg", ".jpeg", ".webp"):
             actual_name = lower_map.get(gen + ext)
@@ -454,10 +419,6 @@ _thumbnail_cache: dict[tuple[str, str], str | None] = {}
 
 
 def find_model_thumbnail(folder_type: str, model_name: str) -> str | None:
-    """
-    Finds preview/thumbnail image for a given model (loras or embeddings).
-    Cached in memory to reduce filesystem lookups.
-    """
     if not model_name:
         return None
 
@@ -475,7 +436,6 @@ def find_model_thumbnail(folder_type: str, model_name: str) -> str | None:
     clean_name_lower = clean_name.lower()
     base_filename_lower = base_filename.lower()
 
-    # 1. Direct path lookup from ComfyUI folder_paths
     try:
         full_p = folder_paths.get_full_path(folder_type, model_name)
         if full_p and os.path.isfile(full_p):
@@ -489,7 +449,6 @@ def find_model_thumbnail(folder_type: str, model_name: str) -> str | None:
     except Exception:
         pass
 
-    # 2. O(1) lookup against indexed ComfyUI model files list
     by_rel, by_base = _get_model_filename_index(folder_type)
     candidates: list[str] = []
     seen_rel: set[str] = set()
@@ -532,10 +491,6 @@ def find_model_thumbnail(folder_type: str, model_name: str) -> str | None:
 @server.PromptServer.instance.routes.get("/autocomplete-plus-plus/models/thumbnail")
 @server.PromptServer.instance.routes.get("/autocomplete-plus/models/thumbnail")
 async def get_model_thumbnail(request):
-    """
-    Serves thumbnail image for LoRA or Embedding models if available,
-    or returns thumbnail metadata/probe if info=1 is requested.
-    """
     folder_type = request.rel_url.query.get("type", "loras").strip()
     name = request.rel_url.query.get("name", "").strip()
     is_info = request.rel_url.query.get("info", "").strip() == "1"
@@ -635,7 +590,6 @@ async def open_in_lora_manager(_request):
     return web.Response(text=html, content_type="text/html")
 
 
-# User data persistence storage
 USER_DATA_FILE = os.path.join(DATA_DIR, "user_data.json")
 
 def _read_user_data():

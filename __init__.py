@@ -7,11 +7,6 @@ WEB_DIRECTORY = "./web"
 
 
 class AutocompletePlusController:
-    """
-    Autocomplete++ Wildcard & Dynamic Prompts Controller Node.
-    Placed anywhere on the canvas to override global wildcard and dynamic prompts settings.
-    No wiring required.
-    """
     @classmethod
     def INPUT_TYPES(cls):
         return {
@@ -36,11 +31,6 @@ class AutocompletePlusController:
 
 
 class AutocompletePlusFormattingController:
-    """
-    Autocomplete++ Formatting Controller Node.
-    Placed anywhere on the canvas to override formatting, auto-formatting, and Anima artist mode settings.
-    No wiring required.
-    """
     @classmethod
     def INPUT_TYPES(cls):
         return {
@@ -79,11 +69,6 @@ class AutocompletePlusFormattingController:
 
 
 class AutocompletePlusIntegrationsController:
-    """
-    Autocomplete++ Integrations Controller Node.
-    Placed anywhere on the canvas to override LoRA/Embedding suggestions and LoRA Manager integration.
-    No wiring required.
-    """
     @classmethod
     def INPUT_TYPES(cls):
         return {
@@ -109,10 +94,6 @@ class AutocompletePlusIntegrationsController:
 
 
 class AutocompletePlusDictionariesController:
-    """
-    Canvas controller node for dynamic dictionary and translation selection.
-    Overrides global dictionary settings for all prompt nodes.
-    """
     @classmethod
     def INPUT_TYPES(cls):
         tag_files, trans_files = get_available_tag_files()
